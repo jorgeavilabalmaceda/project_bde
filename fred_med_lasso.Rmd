@@ -1,0 +1,529 @@
+---
+title: "High-Dimensional Nowcasting of U.S. Unemployment"
+subtitle: "FRED-MD and Lasso Regression"
+output: html_notebook
+---
+
+Load results from replication of paper:
+
+```{r}
+# Load the benchmark dataset
+final_data <- readRDS(
+  "data/benchmark_monthly_data.rds"
+)
+
+# Load benchmark forecasting results
+results_full <- readRDS(
+  "data/benchmark_results.rds"
+)
+
+# Check
+head(final_data)
+dim(final_data)
+
+print(results_full)
+```
+
+```{r}
+# Import FRED-MD
+fred_md_raw <- read.csv(
+  file.choose(),
+  check.names = FALSE,
+  stringsAsFactors = FALSE
+)
+
+# Inspect structure
+dim(fred_md_raw)
+names(fred_md_raw)
+head(fred_md_raw[, 1:6])
+```
+
+Clean and align FRED MD
+```{r}
+
+# Extract transformation codes
+fred_tcodes <- as.integer(
+  unlist(fred_md_raw[1, -1])
+)
+
+names(fred_tcodes) <- names(fred_md_raw)[-1]
+
+# Remove the transformation-code row
+fred_md <- fred_md_raw[-1, ]
+
+# Convert dates
+fred_md$sasdate <- as.Date(
+  fred_md$sasdate,
+  format = "%m/%d/%Y"
+)
+
+# Convert macroeconomic variables to numeric
+fred_md[-1] <- lapply(
+  fred_md[-1],
+  as.numeric
+)
+
+# Rename date column
+names(fred_md)[1] <- "date"
+
+# Inspect cleaned data
+dim(fred_md)
+head(fred_md[, 1:6])
+range(fred_md$date)
+
+# Inspect transformation codes
+table(fred_tcodes)
+```
+
+Align with benchmark sample:
+```{r}
+# Extract the dates from our original dataset
+benchmark_dates <- final_data["date"]
+
+# Match FRED-MD to these dates
+fred_md_sample <- merge(
+  benchmark_dates,
+  fred_md,
+  by = "date",
+  all.x = TRUE,
+  sort = TRUE
+)
+
+# Inspect the aligned dataset
+dim(fred_md_sample)
+
+range(fred_md_sample$date)
+
+head(fred_md_sample[, 1:6])
+
+# Check for missing dates
+sum(!benchmark_dates$date %in% fred_md$date)
+
+# Check missing values by variable
+missing_values <- colSums(is.na(fred_md_sample))
+
+head(
+  sort(missing_values, decreasing = TRUE),
+  15
+)
+```
+Lets transform FRED-MD variables:
+
+```{r}
+transform_fred <- function(x, code) {
+
+  # Logarithm, defined only for positive values
+  log_x <- rep(NA_real_, length(x))
+  log_x[!is.na(x) & x > 0] <- log(x[!is.na(x) & x > 0])
+
+  if (code == 1) return(x)
+
+  if (code == 2)
+    return(c(NA, diff(x)))
+
+  if (code == 3)
+    return(c(NA, NA, diff(x, differences = 2)))
+
+  if (code == 4)
+    return(log_x)
+
+  if (code == 5)
+    return(c(NA, diff(log_x)))
+
+  if (code == 6)
+    return(c(NA, NA, diff(log_x, differences = 2)))
+
+  if (code == 7) {
+    ratio <- x[-1] / x[-length(x)]
+    return(c(NA, NA, diff(ratio - 1)))
+  }
+
+  stop("Unknown transformation code")
+}
+
+# Create transformed dataset
+fred_transformed <- fred_md["date"]
+
+for (variable in names(fred_tcodes)) {
+
+  fred_transformed[[variable]] <- transform_fred(
+    fred_md[[variable]],
+    fred_tcodes[[variable]]
+  )
+}
+
+# Align transformed data with benchmark dates
+fred_transformed_sample <- merge(
+  benchmark_dates,
+  fred_transformed,
+  by = "date",
+  all.x = TRUE,
+  sort = TRUE
+)
+
+# Inspect results
+dim(fred_transformed_sample)
+
+head(fred_transformed_sample[, 1:6])
+
+# Check missing values after transformation
+missing_transformed <- colSums(
+  !is.finite(as.matrix(fred_transformed_sample[-1]))
+)
+
+sort(missing_transformed, decreasing = TRUE)[1:15]
+```
+
+
+Lets move on with our high dimensionality applications and start constructing our predictor matrix:
+
+```{r}
+# Lag all transformed FRED-MD variables by one month
+fred_lagged <- fred_transformed[
+  order(fred_transformed$date), ,
+  drop = FALSE
+]
+
+fred_lagged[-1] <- lapply(
+  fred_lagged[-1],
+  function(x) c(NA_real_, head(x, -1))
+)
+
+names(fred_lagged)[-1] <- paste0(
+  "lag1_", names(fred_lagged)[-1]
+)
+
+# Prepare benchmark unemployment data
+benchmark <- final_data[
+  order(final_data$date),
+  c("date", "UNRATE")
+]
+
+# Add previous month's unemployment rate
+benchmark$UNRATE_lag1 <- c(
+  NA_real_,
+  head(benchmark$UNRATE, -1)
+)
+
+# Align the dependent variable and predictors
+lasso_data <- merge(
+  benchmark,
+  fred_lagged,
+  by = "date",
+  all.x = TRUE,
+  sort = TRUE
+)
+
+# Remove rows with missing values
+lasso_data <- lasso_data[
+  complete.cases(lasso_data), ,
+  drop = FALSE
+]
+
+# Construct predictor matrix
+predictor_names <- c(
+  "UNRATE_lag1",
+  names(fred_lagged)[-1]
+)
+
+X_lasso <- as.matrix(
+  lasso_data[, predictor_names, drop = FALSE]
+)
+
+# Construct dependent variable
+y_lasso <- lasso_data$UNRATE
+
+# Inspect results
+dim(X_lasso)
+length(y_lasso)
+range(lasso_data$date)
+sum(is.na(X_lasso))
+head(X_lasso[, 1:6])
+```
+
+Now we are gooing to apply lasso using the glmnet library:
+```{r}
+# First Lasso forecast
+
+if (!requireNamespace("glmnet", quietly = TRUE)) {
+  install.packages("glmnet")
+}
+library(glmnet)
+
+# Use the first forecast date from our AR benchmark
+forecast_date <- as.Date(ar_37$date[1])
+
+# Select the previous 37 observations
+train_idx <- tail(
+  which(lasso_data$date < forecast_date),
+  37
+)
+
+test_idx <- which(lasso_data$date == forecast_date)
+
+stopifnot(length(train_idx) == 37,
+          length(test_idx) == 1)
+
+X_train <- X_lasso[train_idx, , drop = FALSE]
+y_train <- y_lasso[train_idx]
+
+X_test <- X_lasso[test_idx, , drop = FALSE]
+
+# Do not penalize lagged unemployment
+penalty <- ifelse(
+  colnames(X_train) == "UNRATE_lag1",
+  0, 1
+)
+
+# Chronological training-validation split
+fit_idx <- 1:29
+val_idx <- 30:37
+
+# Fit Lasso on the first 29 observations
+lasso_inner <- glmnet(
+  X_train[fit_idx, , drop = FALSE],
+  y_train[fit_idx],
+  alpha = 1,
+  standardize = TRUE,
+  penalty.factor = penalty
+)
+
+# Validate on the next 8 observations
+val_predictions <- predict(
+  lasso_inner,
+  newx = X_train[val_idx, , drop = FALSE]
+)
+
+val_mse <- colMeans(
+  sweep(val_predictions, 1, y_train[val_idx], "-")^2
+)
+
+# Select penalty minimizing validation MSE
+best_lambda <- lasso_inner$lambda[which.min(val_mse)]
+
+# Refit on all 37 training observations
+lasso_fit <- glmnet(
+  X_train,
+  y_train,
+  alpha = 1,
+  lambda = lasso_inner$lambda,
+  standardize = TRUE,
+  penalty.factor = penalty
+)
+
+# Forecast unemployment
+lasso_prediction <- as.numeric(
+  predict(lasso_fit, newx = X_test, s = best_lambda)
+)
+
+# Inspect results
+data.frame(
+  date = forecast_date,
+  actual = y_lasso[test_idx],
+  predicted = lasso_prediction,
+  error = y_lasso[test_idx] - lasso_prediction
+)
+
+# Inspect selected macroeconomic variables
+lasso_coefficients <- as.matrix(
+  coef(lasso_fit, s = best_lambda)
+)
+
+selected <- lasso_coefficients[
+  -c(1, 2), 1, drop = FALSE
+]
+
+selected <- selected[selected[, 1] != 0, , drop = FALSE]
+
+best_lambda
+nrow(selected)
+selected
+```
+
+We now check if lasso selected any relevant macroeconomic variables:
+
+
+```{r}
+# Inspect intercept and lagged unemployment coefficient
+lasso_coefficients[1:2, , drop = FALSE]
+
+# Compare with the AR(37) benchmark for March 2009
+ar_37[ar_37$date == forecast_date, ]
+```
+
+
+So results are both 8.9 from the lasso and the AR benchmark  against the actual 8.7 unemployment rate, model stands as UNRATE_t = -0.7278827 + 1.1623161UNRATE_t-1;
+Lets apply rolling window lasso and compare RMSE:
+
+```{r}
+rolling_lasso <- function(window_size) {
+
+  forecast_dates <- as.Date(ar_37$date)
+
+  results <- data.frame(
+    date = forecast_dates,
+    actual = NA_real_,
+    predicted = NA_real_,
+    lambda = NA_real_,
+    n_selected = NA_integer_
+  )
+
+  for (i in seq_along(forecast_dates)) {
+
+    # Select training and forecast observations
+    train_idx <- tail(
+      which(lasso_data$date < forecast_dates[i]),
+      window_size
+    )
+
+    test_idx <- which(
+      lasso_data$date == forecast_dates[i]
+    )
+
+    stopifnot(length(train_idx) == window_size,
+              length(test_idx) == 1)
+
+    X_train <- X_lasso[train_idx, , drop = FALSE]
+    y_train <- y_lasso[train_idx]
+
+    X_test <- X_lasso[test_idx, , drop = FALSE]
+
+    # Leave lagged unemployment unpenalized
+    penalty <- ifelse(
+      colnames(X_train) == "UNRATE_lag1",
+      0, 1
+    )
+
+    # Chronological validation
+    fit_idx <- 1:(window_size - 8)
+    val_idx <- (window_size - 7):window_size
+
+    lasso_inner <- glmnet(
+      X_train[fit_idx, , drop = FALSE],
+      y_train[fit_idx],
+      alpha = 1,
+      standardize = TRUE,
+      penalty.factor = penalty
+    )
+
+    val_predictions <- predict(
+      lasso_inner,
+      newx = X_train[val_idx, , drop = FALSE]
+    )
+
+    val_mse <- colMeans(
+      sweep(val_predictions, 1, y_train[val_idx], "-")^2
+    )
+
+    best_lambda <- lasso_inner$lambda[
+      which.min(val_mse)
+    ]
+
+    # Refit on full training window
+    lasso_fit <- glmnet(
+      X_train,
+      y_train,
+      alpha = 1,
+      lambda = lasso_inner$lambda,
+      standardize = TRUE,
+      penalty.factor = penalty
+    )
+
+    # Forecast
+    results$predicted[i] <- as.numeric(
+      predict(lasso_fit, newx = X_test,
+              s = best_lambda)
+    )
+
+    results$actual[i] <- y_lasso[test_idx]
+    results$lambda[i] <- best_lambda
+
+    # Count selected macroeconomic predictors
+    coefficients <- as.matrix(
+      coef(lasso_fit, s = best_lambda)
+    )
+
+    results$n_selected[i] <- sum(
+      abs(coefficients[-c(1, 2), 1]) > 1e-8
+    )
+  }
+
+  results$error <- results$actual - results$predicted
+
+  return(results)
+}
+
+# Run both rolling windows
+lasso_37 <- rolling_lasso(37)
+lasso_57 <- rolling_lasso(57)
+
+# Calculate RMSE
+rmse_lasso_37 <- sqrt(mean(lasso_37$error^2))
+rmse_lasso_57 <- sqrt(mean(lasso_57$error^2))
+
+# Compare against the AR benchmark
+data.frame(
+  Window = c(37, 57),
+  AR_RMSE = results_full$AR_level,
+  Lasso_RMSE = c(rmse_lasso_37, rmse_lasso_57)
+)
+
+# Inspect variable selection
+summary(lasso_37$n_selected)
+summary(lasso_57$n_selected)
+```
+
+Great! rolling window lasso outperforms the AR model in both windows, signifcantly in the 37 month window. In the 57 month window the AR model is slightly outperformed.
+We also see that for the 37 month window the mean model selects approximately 8 macroeconomic variables and the 57 month window 13.63, we respectively have maximums of 34 and 57, and minima of zero respectively.
+
+Now one thing to consider is if lasso is outperforming the AR because of the relevance of including more variables into the model or if regularization produces more stable estimates, we now can check this by plotting variables.
+
+```{r}
+
+# Plot the number of selected macroeconomic variables
+
+plot(
+  lasso_37$date,
+  lasso_37$n_selected,
+  type = "l",
+  col = "blue",
+  lwd = 2,
+  ylim = c(0, max(lasso_37$n_selected,
+                  lasso_57$n_selected)),
+  xlab = "Forecast date",
+  ylab = "Number of selected variables",
+  main = "Lasso variable selection over time"
+)
+
+lines(
+  lasso_57$date,
+  lasso_57$n_selected,
+  col = "red",
+  lwd = 2
+)
+
+legend(
+  "topleft",
+  legend = c("37-month window", "57-month window"),
+  col = c("blue", "red"),
+  lty = 1,
+  lwd = 2
+)
+
+# Number of forecasts with no macroeconomic variables
+sum(lasso_37$n_selected == 0)
+sum(lasso_57$n_selected == 0)
+
+```
+
+
+
+
+
+
+
+
+
+
+
+

@@ -1,0 +1,915 @@
+---
+title: "bde_project"
+output: html_notebook
+---
+
+```{r}
+# Install package if necessary
+install.packages("quantmod")
+
+library(quantmod)
+
+# Monthly unemployment rate
+unrate <- getSymbols(
+  "UNRATE",
+  src = "FRED",
+  from = "2004-01-01",
+  to = "2018-06-30",
+  auto.assign = FALSE
+)
+
+# Weekly initial unemployment claims
+claims <- getSymbols(
+  "ICSA",
+  src = "FRED",
+  from = "2004-01-01",
+  to = "2018-06-30",
+  auto.assign = FALSE
+)
+
+# Inspect the datasets
+head(unrate)
+head(claims)
+
+dim(unrate)
+dim(claims)
+
+plot(unrate, main = "U.S. Unemployment Rate")
+plot(claims, main = "Initial Unemployment Claims")
+```
+
+```{r}
+# Download additional weeks before January 2004
+claims <- getSymbols(
+  "ICSA",
+  src = "FRED",
+  from = "2003-12-01",
+  to = "2018-06-30",
+  auto.assign = FALSE
+)
+
+# Extract dates and values
+claim_dates <- as.Date(index(claims))
+claim_values <- as.numeric(claims[, 1])
+
+# Monthly dates from the unemployment series
+monthly_dates <- as.Date(index(unrate))
+
+# Construct the monthly initial-claims indicator
+monthly_IC <- sapply(monthly_dates, function(month) {
+
+  # Find the 12th day of the month
+  day12 <- as.Date(
+    paste0(format(month, "%Y-%m"), "-12")
+  )
+
+  # Find the Saturday of the week containing the 12th
+  offset <- (6 - as.POSIXlt(day12)$wday) %% 7
+  reference_saturday <- day12 + offset
+
+  # Four weeks: reference week and preceding three
+  four_weeks <- reference_saturday - c(21, 14, 7, 0)
+
+  # Extract the corresponding weekly observations
+  values <- claim_values[
+    match(four_weeks, claim_dates)
+  ]
+
+  if (anyNA(values)) NA_real_ else mean(values)
+})
+
+# Combine both monthly variables
+monthly_data <- data.frame(
+  date = monthly_dates,
+  UNRATE = as.numeric(unrate[, 1]),
+  IC = monthly_IC
+)
+
+# Inspect
+head(monthly_data)
+tail(monthly_data)
+
+dim(monthly_data)
+colSums(is.na(monthly_data))
+```
+
+
+A very stupid safety check
+
+```{r}
+# Summary statistics
+summary(monthly_data)
+
+# Contemporaneous correlation
+cor(monthly_data$UNRATE, monthly_data$IC)
+
+# Plot the two monthly series
+par(mfrow = c(2, 1))
+
+plot(
+  monthly_data$date,
+  monthly_data$UNRATE,
+  type = "l",
+  main = "Monthly U.S. Unemployment Rate",
+  xlab = "Date",
+  ylab = "Unemployment rate (%)"
+)
+
+plot(
+  monthly_data$date,
+  monthly_data$IC,
+  type = "l",
+  main = "Monthly Initial Unemployment Claims",
+  xlab = "Date",
+  ylab = "Initial claims"
+)
+
+par(mfrow = c(1, 1))
+```
+
+
+
+Importing google data:
+
+```{r}
+# Select the jobs -steve CSV
+jobs <- read.csv(
+  file.choose(),
+  skip = 2,
+  check.names = FALSE
+)
+
+# Select the job offer CSV
+job_offer <- read.csv(
+  file.choose(),
+  skip = 2,
+  check.names = FALSE
+)
+
+# Check the imported variables
+names(jobs)
+names(job_offer)
+
+head(jobs)
+head(job_offer)
+
+dim(jobs)
+dim(job_offer)
+
+str(jobs)
+str(job_offer)
+```
+
+```{r}
+# Prepare Google Trends data
+
+jobs_data <- data.frame(
+  date = as.Date(paste0(jobs[[1]], "-01")),
+  GI_jobs = as.numeric(jobs[[2]])
+)
+
+job_offer_data <- data.frame(
+  date = as.Date(paste0(job_offer[[1]], "-01")),
+  GI_job_offer = as.numeric(job_offer[[2]])
+)
+
+# Merge both Google Trends variables
+google_data <- merge(
+  jobs_data,
+  job_offer_data,
+  by = "date"
+)
+
+# Inspect
+head(google_data)
+tail(google_data)
+dim(google_data)
+colSums(is.na(google_data))
+```
+
+Lets merge the data now:
+```{r}
+# Merge economic data with Google Trends data
+
+final_data <- merge(
+  monthly_data,
+  google_data,
+  by = "date"
+)
+
+# Inspect the combined dataset
+head(final_data)
+tail(final_data)
+
+dim(final_data)
+names(final_data)
+
+# Check missing values
+colSums(is.na(final_data))
+
+# Check duplicate dates
+sum(duplicated(final_data$date))
+```
+Also first difference unemployment:
+```{r}
+# First difference of unemployment
+
+final_data$d_UNRATE <- c(
+  NA,
+  diff(final_data$UNRATE)
+)
+
+# Inspect
+head(final_data)
+
+# Check missing values
+colSums(is.na(final_data))
+```
+
+Plot the series themselves:
+```{r}
+# Plot both Google Trends series
+
+par(mfrow = c(2, 1))
+
+plot(
+  final_data$date,
+  final_data$GI_jobs,
+  type = "l",
+  main = "Google Trends: Jobs",
+  xlab = "Date",
+  ylab = "Search intensity"
+)
+
+plot(
+  final_data$date,
+  final_data$GI_job_offer,
+  type = "l",
+  main = "Google Trends: Job Offer",
+  xlab = "Date",
+  ylab = "Search intensity"
+)
+
+par(mfrow = c(1, 1))
+```
+
+
+Method 1 from the paper:
+```{r}
+# Install the packages if necessary
+if (!requireNamespace("seasonal", quietly = TRUE)) {
+  install.packages("seasonal")
+}
+
+if (!requireNamespace("x13binary", quietly = TRUE)) {
+  install.packages("x13binary")
+}
+
+# Load the seasonal package
+library(seasonal)
+
+# Check that X-13ARIMA-SEATS is available
+checkX13()
+
+# Convert Google Trends variables into monthly time series
+GI_jobs_ts <- ts(
+  final_data$GI_jobs,
+  start = c(2004, 1),
+  frequency = 12
+)
+
+GI_job_offer_ts <- ts(
+  final_data$GI_job_offer,
+  start = c(2004, 1),
+  frequency = 12
+)
+
+# Apply X-13ARIMA-SEATS to the entire sample
+model_jobs <- seas(GI_jobs_ts)
+model_job_offer <- seas(GI_job_offer_ts)
+
+# Extract seasonally adjusted values
+final_data$GI_jobs_SA <- as.numeric(final(model_jobs))
+final_data$GI_job_offer_SA <- as.numeric(final(model_job_offer))
+
+# Inspect the result
+head(final_data)
+colSums(is.na(final_data))
+```
+
+Lets plot these series:
+```{r}
+# Compare original and seasonally adjusted Google Trends data
+
+par(mfrow = c(2, 1))
+
+plot(
+  final_data$date,
+  final_data$GI_jobs,
+  type = "l",
+  col = "grey50",
+  main = "Google Trends: Jobs",
+  xlab = "Date",
+  ylab = "Search intensity"
+)
+
+lines(
+  final_data$date,
+  final_data$GI_jobs_SA,
+  col = "blue"
+)
+
+legend(
+  "topleft",
+  legend = c("Original", "Seasonally adjusted"),
+  col = c("grey50", "blue"),
+  lty = 1,
+  bty = "n"
+)
+
+plot(
+  final_data$date,
+  final_data$GI_job_offer,
+  type = "l",
+  col = "grey50",
+  main = "Google Trends: Job Offer",
+  xlab = "Date",
+  ylab = "Search intensity"
+)
+
+lines(
+  final_data$date,
+  final_data$GI_job_offer_SA,
+  col = "blue"
+)
+
+legend(
+  "topleft",
+  legend = c("Original", "Seasonally adjusted"),
+  col = c("grey50", "blue"),
+  lty = 1,
+  bty = "n"
+)
+
+par(mfrow = c(1, 1))
+```
+Lets prepare the forecasting in R: (AR benchmark and data preparation)
+```{r}
+
+
+# Order observations chronologically
+final_data <- final_data[order(final_data$date), ]
+
+# Define the forecast period
+forecast_dates <- seq(
+  as.Date("2009-03-01"),
+  as.Date("2018-06-01"),
+  by = "month"
+)
+
+# Find the corresponding rows
+forecast_rows <- match(forecast_dates, final_data$date)
+
+# Check that all forecast dates are present
+stopifnot(!anyNA(forecast_rows))
+
+# Check that unemployment observations are available
+stopifnot(!anyNA(final_data$UNRATE))
+
+# Inspect the forecast period
+length(forecast_rows)
+head(final_data[forecast_rows, c("date", "UNRATE")])
+tail(final_data[forecast_rows, c("date", "UNRATE")])
+```
+
+Estimating rolling AR models forecasting function
+```{r}
+
+# Rolling AR forecasting function
+# Works with unemployment in levels or first differences
+
+rolling_AR <- function(window_size, variable = "UNRATE") {
+
+  forecasts <- numeric(length(forecast_rows))
+  chosen_p <- integer(length(forecast_rows))
+
+  for (k in seq_along(forecast_rows)) {
+
+    t <- forecast_rows[k]
+
+    # Use only observations preceding month t
+    train <- final_data[[variable]][
+      (t - window_size):(t - 1)
+    ]
+
+    # Construct dependent variable
+    lag_data <- data.frame(
+      y = train[5:window_size]
+    )
+
+    # Construct four autoregressive lags
+    for (j in 1:4) {
+
+      lag_data[[paste0("lag", j)]] <-
+        train[(5 - j):(window_size - j)]
+
+    }
+
+    # Estimate AR(1), AR(2), AR(3), AR(4)
+    fits <- lapply(1:4, function(p) {
+
+      lm(
+        reformulate(
+          paste0("lag", 1:p),
+          response = "y"
+        ),
+        data = lag_data
+      )
+
+    })
+
+    # Select p using BIC
+    chosen_p[k] <- which.min(
+      sapply(fits, BIC)
+    )
+
+    best_p <- chosen_p[k]
+
+    # Construct observations for forecasting
+    new_obs <- as.data.frame(
+      as.list(
+        setNames(
+          rev(tail(train, best_p)),
+          paste0("lag", 1:best_p)
+        )
+      )
+    )
+
+    # One-month-ahead forecast
+    forecasts[k] <- predict(
+      fits[[best_p]],
+      newdata = new_obs
+    )
+
+  }
+
+  return(
+    data.frame(
+      date = forecast_dates,
+      actual = final_data[[variable]][forecast_rows],
+      predicted = forecasts,
+      p = chosen_p
+    )
+  )
+
+}
+```
+
+Calculate RMSE:
+
+```{r}
+# Define RMSE
+rmse <- function(actual, predicted) {
+
+  sqrt(mean((actual - predicted)^2))
+
+}
+
+# Compare estimation windows
+results_AR <- data.frame(
+
+  Window = c(37, 57),
+
+  RMSE = c(
+    rmse(ar_37$actual, ar_37$predicted),
+    rmse(ar_57$actual, ar_57$predicted)
+  )
+
+)
+
+print(results_AR)
+```
+
+plot against actual unemployment:
+```{r}
+plot(
+  ar_57$date,
+  ar_57$actual,
+  type = "l",
+  col = "black",
+  lwd = 2,
+  xlab = "Date",
+  ylab = "Unemployment rate (%)",
+  main = "AR Benchmark: 57-Month Rolling Window"
+)
+
+lines(
+  ar_57$date,
+  ar_57$predicted,
+  col = "blue",
+  lwd = 2
+)
+
+legend(
+  "topright",
+  legend = c("Actual", "AR forecast"),
+  col = c("black", "blue"),
+  lty = 1,
+  lwd = 2
+)
+```
+
+
+```{r}
+# AR benchmark: unemployment in levels
+
+ar_37 <- rolling_AR(37, "UNRATE")
+ar_57 <- rolling_AR(57, "UNRATE")
+
+
+# AR benchmark: first difference of unemployment
+
+ar_diff_37 <- rolling_AR(37, "d_UNRATE")
+ar_diff_57 <- rolling_AR(57, "d_UNRATE")
+
+
+# Inspect the forecasts
+head(ar_diff_37)
+head(ar_diff_57)
+
+
+# Check selected lag lengths
+table(ar_diff_37$p)
+table(ar_diff_57$p)
+```
+
+rmse too
+
+```{r}
+# Compare AR benchmarks
+
+results_AR <- data.frame(
+
+  Window = c(37, 57),
+
+  RMSE_level = c(
+    rmse(ar_37$actual, ar_37$predicted),
+    rmse(ar_57$actual, ar_57$predicted)
+  ),
+
+  RMSE_difference = c(
+    rmse(ar_diff_37$actual, ar_diff_37$predicted),
+    rmse(ar_diff_57$actual, ar_diff_57$predicted)
+  )
+
+)
+
+print(results_AR)
+```
+
+Rolling ARX:
+```{r}
+# Rolling AR model augmented with an explanatory variable
+# No additional packages required
+
+rolling_ARX <- function(window_size, variable, x_variable,
+                       ar_results) {
+
+  forecasts <- numeric(length(forecast_rows))
+  chosen_q <- integer(length(forecast_rows))
+
+  for (k in seq_along(forecast_rows)) {
+
+    t <- forecast_rows[k]
+
+    # Use only observations before month t
+    train_y <- final_data[[variable]][
+      (t - window_size):(t - 1)
+    ]
+
+    train_x <- final_data[[x_variable]][
+      (t - window_size):(t - 1)
+    ]
+
+    # Check for missing observations
+    stopifnot(!anyNA(train_y), !anyNA(train_x))
+
+    # Construct regression dataset
+    lag_data <- data.frame(
+      y = train_y[5:window_size]
+    )
+
+    # Four possible lags for each variable
+    for (j in 1:4) {
+
+      lag_data[[paste0("ylag", j)]] <-
+        train_y[(5 - j):(window_size - j)]
+
+      lag_data[[paste0("xlag", j)]] <-
+        train_x[(5 - j):(window_size - j)]
+    }
+
+    # Keep p selected by the AR benchmark
+    best_p <- ar_results$p[k]
+
+    # Estimate models with q = 1, 2, 3, 4
+    fits <- lapply(1:4, function(q) {
+
+      lm(
+        reformulate(
+          c(
+            paste0("ylag", 1:best_p),
+            paste0("xlag", 1:q)
+          ),
+          response = "y"
+        ),
+        data = lag_data
+      )
+    })
+
+    # Select q using BIC
+    chosen_q[k] <- which.min(
+      sapply(fits, BIC)
+    )
+
+    # Most recent observations for forecasting
+    new_obs <- as.data.frame(
+      as.list(
+        c(
+          setNames(
+            rev(tail(train_y, 4)),
+            paste0("ylag", 1:4)
+          ),
+          setNames(
+            rev(tail(train_x, 4)),
+            paste0("xlag", 1:4)
+          )
+        )
+      )
+    )
+
+    # Forecast month t
+    forecasts[k] <- predict(
+      fits[[chosen_q[k]]],
+      newdata = new_obs
+    )
+  }
+
+  return(
+    data.frame(
+      date = forecast_dates,
+      actual = final_data[[variable]][forecast_rows],
+      predicted = forecasts,
+      p = ar_results$p,
+      q = chosen_q
+    )
+  )
+}
+```
+
+Estimate google trends model:
+```{r}
+# Google Trends: jobs
+# Seasonal adjustment Method 1
+
+# Unemployment in levels
+jobs_37 <- rolling_ARX(
+  37, "UNRATE", "GI_jobs_SA", ar_37
+)
+
+jobs_57 <- rolling_ARX(
+  57, "UNRATE", "GI_jobs_SA", ar_57
+)
+
+# First differences of unemployment
+jobs_diff_37 <- rolling_ARX(
+  37, "d_UNRATE", "GI_jobs_SA", ar_diff_37
+)
+
+jobs_diff_57 <- rolling_ARX(
+  57, "d_UNRATE", "GI_jobs_SA", ar_diff_57
+)
+
+# Inspect results
+head(jobs_37)
+head(jobs_diff_37)
+
+# Selected Google Trends lag orders
+table(jobs_37$q)
+table(jobs_57$q)
+```
+
+Compare forecasting accuracy:
+
+```{r}
+# Compare AR benchmark with Google Trends model
+
+results_jobs <- data.frame(
+
+  Window = c(37, 57),
+
+  AR_level = results_AR$RMSE_level,
+
+  AR_GI_level = c(
+    rmse(jobs_37$actual, jobs_37$predicted),
+    rmse(jobs_57$actual, jobs_57$predicted)
+  ),
+
+  AR_difference = results_AR$RMSE_difference,
+
+  AR_GI_difference = c(
+    rmse(jobs_diff_37$actual, jobs_diff_37$predicted),
+    rmse(jobs_diff_57$actual, jobs_diff_57$predicted)
+  )
+)
+
+print(results_jobs)
+```
+
+```{r}
+# Google Trends: job offer
+# Seasonal adjustment Method 1
+
+# Unemployment in levels
+
+offer_37 <- rolling_ARX(
+  37, "UNRATE", "GI_job_offer_SA", ar_37
+)
+
+offer_57 <- rolling_ARX(
+  57, "UNRATE", "GI_job_offer_SA", ar_57
+)
+
+
+# First differences of unemployment
+
+offer_diff_37 <- rolling_ARX(
+  37, "d_UNRATE", "GI_job_offer_SA", ar_diff_37
+)
+
+offer_diff_57 <- rolling_ARX(
+  57, "d_UNRATE", "GI_job_offer_SA", ar_diff_57
+)
+
+
+# Inspect forecasts
+head(offer_37)
+head(offer_diff_37)
+
+# Check selected lag orders
+table(offer_37$q)
+table(offer_57$q)
+```
+
+Compare all three models
+
+```{r}
+# Compare all three models
+
+results_comparison <- data.frame(
+
+  Window = c(37, 57),
+
+  AR_level = results_AR$RMSE_level,
+
+  Jobs_level = results_jobs$AR_GI_level,
+
+  Job_offer_level = c(
+    rmse(offer_37$actual, offer_37$predicted),
+    rmse(offer_57$actual, offer_57$predicted)
+  ),
+
+  AR_difference = results_AR$RMSE_difference,
+
+  Jobs_difference = results_jobs$AR_GI_difference,
+
+  Job_offer_difference = c(
+    rmse(offer_diff_37$actual, offer_diff_37$predicted),
+    rmse(offer_diff_57$actual, offer_diff_57$predicted)
+  )
+
+)
+
+print(round(results_comparison, 4))
+```
+
+
+Estimate AR + IC model:
+
+```{r}
+# Initial unemployment claims
+# ARX forecasting models
+
+# Check data availability
+stopifnot(!anyNA(final_data$IC))
+
+# Unemployment in levels
+ic_37 <- rolling_ARX(
+  37, "UNRATE", "IC", ar_37
+)
+
+ic_57 <- rolling_ARX(
+  57, "UNRATE", "IC", ar_57
+)
+
+# First differences of unemployment
+ic_diff_37 <- rolling_ARX(
+  37, "d_UNRATE", "IC", ar_diff_37
+)
+
+ic_diff_57 <- rolling_ARX(
+  57, "d_UNRATE", "IC", ar_diff_57
+)
+
+# Inspect forecasts
+head(ic_37)
+head(ic_diff_37)
+
+# Check selected lag orders
+table(ic_37$q)
+table(ic_57$q)
+```
+
+Compare against AR benchmark:
+
+```{r}
+# Compare AR and AR + initial claims
+
+results_IC <- data.frame(
+
+  Window = c(37, 57),
+
+  AR_level = results_comparison$AR_level,
+
+  AR_IC_level = c(
+    rmse(ic_37$actual, ic_37$predicted),
+    rmse(ic_57$actual, ic_57$predicted)
+  ),
+
+  AR_difference = results_comparison$AR_difference,
+
+  AR_IC_difference = c(
+    rmse(ic_diff_37$actual, ic_diff_37$predicted),
+    rmse(ic_diff_57$actual, ic_diff_57$predicted)
+  )
+
+)
+
+print(round(results_IC, 4))
+```
+
+
+Lets put this in a csv
+
+```{r}
+# Consolidate all conventional forecasting models
+
+results_full <- transform(
+  results_comparison,
+  IC_level = results_IC$AR_IC_level,
+  IC_difference = results_IC$AR_IC_difference
+)
+
+print(round(results_full, 4))
+
+# Save results
+write.csv(
+  results_full,
+  "benchmark_forecasting_results.csv",
+  row.names = FALSE
+)
+```
+
+```{r}
+# Create data directory
+dir.create("data", showWarnings = FALSE)
+
+# Save the monthly dataset
+saveRDS(
+  final_data,
+  "data/benchmark_monthly_data.rds"
+)
+
+# Save the benchmark results
+saveRDS(
+  results_full,
+  "data/benchmark_results.rds"
+)
+```
+
+Import data from FRED MD:
+```{r}
+# Import FRED-MD December 2018 vintage
+fred_md_raw <- read.csv(
+  "data/2018-12.csv",
+  check.names = FALSE
+)
+
+# Inspect the dataset
+dim(fred_md_raw)
+names(fred_md_raw)[1:15]
+head(fred_md_raw[, 1:6])
+```
+
+
+
