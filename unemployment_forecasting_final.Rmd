@@ -1,0 +1,317 @@
+
+---
+title: "High-Dimensional Macroeconomic Forecasting of US Unemployment"
+subtitle: "AR Benchmarks, Lasso and Principal Component Methods"
+output: html_notebook
+---
+
+## 1. Research objective
+
+This project investigates whether a high-dimensional set of
+macroeconomic indicators improves forecasts of the US unemployment
+rate relative to conventional autoregressive models.
+
+Building on Nagao et al. (2019), we compare three approaches:
+
+1. Autoregressive forecasting (AR)
+2. Lasso regression
+3. Principal-component-based factor forecasting
+
+We use monthly US unemployment data and the December 2018
+vintage of FRED-MD over January 2004–June 2018.
+
+Forecasts will be evaluated over March 2009–June 2018,
+using rolling estimation windows of 37 and 57 months.
+
+The analysis is retrospective rather than a fully real-time
+forecasting exercise, since FRED-MD contains revised
+historical observations.
+
+Here we set up the data
+
+```{r}
+
+library(glmnet)
+
+# Reproducibility
+set.seed(123)
+
+
+#UNEMPLOYMENT DATA
+
+# Load the existing benchmark dataset
+benchmark_data <- readRDS(
+  "data/benchmark_monthly_data.rds"
+)
+
+# Retain unemployment and dates
+unemployment <- benchmark_data[
+  , c("date", "UNRATE")
+]
+
+# Ensure correct types
+unemployment$date <- as.Date(unemployment$date)
+unemployment$UNRATE <- as.numeric(unemployment$UNRATE)
+
+# Sort chronologically
+unemployment <- unemployment[
+  order(unemployment$date), ,
+  drop = FALSE
+]
+
+rownames(unemployment) <- NULL
+
+# Validate the dataset
+stopifnot(
+  !anyDuplicated(unemployment$date),
+  !anyNA(unemployment$date),
+  !anyNA(unemployment$UNRATE),
+  all(is.finite(unemployment$UNRATE))
+)
+
+# Inspect
+dim(unemployment)
+head(unemployment)
+tail(unemployment)
+range(unemployment$date)
+summary(unemployment$UNRATE)
+
+```
+Lets import FRED MD data:
+
+
+```{r}
+
+# Selecting the December 2018 FRED-MD CSV (2018-12.csv)
+fred_md_raw <- read.csv(
+  file.choose(),
+  check.names = FALSE,
+  stringsAsFactors = FALSE
+)
+
+# Inspect the raw dataset
+dim(fred_md_raw)
+
+names(fred_md_raw)[1:15]
+
+head(fred_md_raw[, 1:6])
+
+# Check that the first column is the date
+stopifnot(names(fred_md_raw)[1] == "sasdate")
+
+# Extract transformation codes
+fred_tcodes <- as.integer(
+  unlist(fred_md_raw[1, -1])
+)
+
+names(fred_tcodes) <- names(fred_md_raw)[-1]
+
+# Remove transformation-code row
+fred_md <- fred_md_raw[-1, , drop = FALSE]
+
+# Convert dates
+fred_md$sasdate <- as.Date(
+  fred_md$sasdate,
+  format = "%m/%d/%Y"
+)
+
+# Convert macroeconomic series to numeric
+fred_md[-1] <- lapply(
+  fred_md[-1],
+  as.numeric
+)
+
+names(fred_md)[1] <- "date"
+
+# Basic validation
+stopifnot(
+  !anyNA(fred_md$date),
+  !anyDuplicated(fred_md$date),
+  !anyNA(fred_tcodes),
+  all(fred_tcodes %in% 1:7)
+)
+
+# Inspect
+dim(fred_md)
+range(fred_md$date)
+table(fred_tcodes)
+
+```
+
+## 5. FRED-MD transformations
+
+The FRED-MD dataset contains macroeconomic variables measured
+in different units and with different time-series properties.
+
+Following the transformation codes supplied with FRED-MD,
+we transform each series before constructing the
+forecasting predictor matrix.
+
+Transformations are applied to the full historical dataset
+before restricting the sample, preserving observations
+required for differencing.
+
+The unemployment rate is excluded from the additional
+FRED-MD predictor set because it is already included
+separately as an autoregressive predictor.
+```{r}
+
+
+# 5. Transforming the fred md
+
+transform_fred <- function(x, code) {
+
+  x <- as.numeric(x)
+
+  if (code == 1) {
+    return(x)
+  }
+
+  if (code == 2) {
+    return(c(NA_real_, diff(x)))
+  }
+
+  if (code == 3) {
+    return(c(NA_real_, NA_real_, diff(x, 2)))
+  }
+
+  if (code == 4) {
+    return(log(x))
+  }
+
+  if (code == 5) {
+    return(c(NA_real_, diff(log(x))))
+  }
+
+  if (code == 6) {
+    return(c(NA_real_, NA_real_,
+             diff(log(x), differences = 2)))
+  }
+
+  if (code == 7) {
+    return(c(
+      NA_real_, NA_real_,
+      diff(x[-1] / x[-length(x)] - 1)
+    ))
+  }
+}
+
+# Apply transformations
+fred_transformed <- fred_md
+
+for (variable in names(fred_tcodes)) {
+
+  fred_transformed[[variable]] <- transform_fred(
+    fred_md[[variable]],
+    fred_tcodes[variable]
+  )
+}
+
+# Remove unemployment from additional predictors
+fred_transformed$UNRATE <- NULL
+
+# Restrict to relevant sample
+fred_sample <- fred_transformed[
+  fred_transformed$date >= as.Date("2004-01-01") &
+  fred_transformed$date <= as.Date("2018-06-01"),
+]
+
+rownames(fred_sample) <- NULL
+
+# Inspect
+dim(fred_sample)
+range(fred_sample$date)
+
+# Missing observations
+missing_counts <- colSums(is.na(fred_sample[-1]))
+
+summary(missing_counts)
+
+sort(missing_counts, decreasing = TRUE)[1:15]
+
+# Check non-finite values
+sum(is.infinite(as.matrix(fred_sample[-1])))
+
+```
+
+## 6. Constructing the forecasting dataset
+
+We consider one-month-ahead forecasts of the US unemployment
+rate.
+
+The dependent variable is UNRATE in month t. The explanatory
+variables are dated t-1, including lagged unemployment and
+the transformed FRED-MD indicators.
+
+Using lagged predictors establishes a common forecasting
+horizon across AR, Lasso and PCA.
+
+Because we use a fixed December 2018 FRED-MD vintage,
+the analysis is retrospective and does not reproduce
+the exact information available to forecasters in real time.
+
+```{r}
+# 6. Building our forecasting data set
+
+# Ensure both datasets are ordered by date
+unemployment <- unemployment[
+  order(unemployment$date), ,
+  drop = FALSE
+]
+
+fred_sample <- fred_sample[
+  order(fred_sample$date), ,
+  drop = FALSE
+]
+
+# Check exact date alignment
+stopifnot(
+  identical(unemployment$date, fred_sample$date)
+)
+
+# Construct lagged unemployment
+UNRATE_lag1 <- c(
+  NA_real_,
+  head(unemployment$UNRATE, -1)
+)
+
+# Construct lagged FRED-MD predictors
+fred_lagged <- fred_sample
+
+fred_lagged[-1] <- lapply(
+  fred_lagged[-1],
+  function(x) c(NA_real_, head(x, -1))
+)
+
+# Combine into one forecasting dataset
+forecast_data <- data.frame(
+  date = unemployment$date,
+  UNRATE = unemployment$UNRATE,
+  UNRATE_lag1 = UNRATE_lag1,
+  fred_lagged[-1],
+  check.names = FALSE
+)
+
+# Remove the first observation (lags unavailable)
+forecast_data <- forecast_data[-1, , drop = FALSE]
+
+rownames(forecast_data) <- NULL
+
+# Validate
+stopifnot(
+  !anyNA(forecast_data),
+  !anyDuplicated(forecast_data$date)
+)
+
+# Inspect
+dim(forecast_data)
+range(forecast_data$date)
+
+head(forecast_data[, 1:5])
+tail(forecast_data[, 1:5])
+
+# Check the number of macroeconomic predictors
+ncol(forecast_data) - 3
+
+```
+

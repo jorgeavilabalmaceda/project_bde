@@ -911,5 +911,133 @@ names(fred_md_raw)[1:15]
 head(fred_md_raw[, 1:6])
 ```
 
+Lets summarize our replication now
 
+```{r}
+# 1. Check sample and forecast dates
+
+cat("Full sample:\n")
+print(range(final_data$date))
+cat("Number of monthly observations:",
+    nrow(final_data), "\n\n")
+
+cat("Out-of-sample evaluation:\n")
+print(range(forecast_dates))
+cat("Number of forecasts:",
+    length(forecast_dates), "\n\n")
+
+
+# 2. Check missing values
+
+cat("Missing observations:\n")
+print(colSums(is.na(final_data)))
+
+
+# 3. Check all benchmark RMSE values
+
+replication_results <- data.frame(
+  Window = c(37, 57),
+
+  AR_level = c(
+    rmse(ar_37$actual, ar_37$predicted),
+    rmse(ar_57$actual, ar_57$predicted)
+  ),
+
+  AR_IC_level = c(
+    rmse(ic_37$actual, ic_37$predicted),
+    rmse(ic_57$actual, ic_57$predicted)
+  ),
+
+  AR_jobs_level = c(
+    rmse(jobs_37$actual, jobs_37$predicted),
+    rmse(jobs_57$actual, jobs_57$predicted)
+  ),
+
+  AR_offer_level = c(
+    rmse(offer_37$actual, offer_37$predicted),
+    rmse(offer_57$actual, offer_57$predicted)
+  ),
+
+  AR_difference = c(
+    rmse(ar_diff_37$actual, ar_diff_37$predicted),
+    rmse(ar_diff_57$actual, ar_diff_57$predicted)
+  ),
+
+  AR_IC_difference = c(
+    rmse(ic_diff_37$actual, ic_diff_37$predicted),
+    rmse(ic_diff_57$actual, ic_diff_57$predicted)
+  ),
+
+  AR_jobs_difference = c(
+    rmse(jobs_diff_37$actual, jobs_diff_37$predicted),
+    rmse(jobs_diff_57$actual, jobs_diff_57$predicted)
+  ),
+
+  AR_offer_difference = c(
+    rmse(offer_diff_37$actual, offer_diff_37$predicted),
+    rmse(offer_diff_57$actual, offer_diff_57$predicted)
+  )
+)
+
+cat("\nReplication RMSE results:\n")
+print(round(replication_results, 4))
+
+
+# 4. Check selected AR lag orders
+
+cat("\nAR lag selection — 37 months:\n")
+print(table(ar_37$p))
+
+cat("\nAR lag selection — 57 months:\n")
+print(table(ar_57$p))
+
+
+# 5. Check alignment of forecasts
+
+stopifnot(
+  identical(ar_37$date, ic_37$date),
+  identical(ar_37$date, jobs_37$date),
+  identical(ar_37$date, offer_37$date),
+  identical(ar_37$date, ar_57$date)
+)
+
+cat("\nForecast dates are aligned.\n")
+```
+Check of ALFRED and FRED difference
+
+
+```{r}
+
+alfred <- read.csv(
+  "UNRATE_ALFRED_2018.csv"
+)
+
+# Inspect the imported data
+head(alfred)
+names(alfred)
+
+# Compare the two vintages
+alfred$difference <-
+  alfred$UNRATE_20261106 -
+  alfred$UNRATE_20180706
+
+# Summary of revisions
+summary(alfred$difference)
+
+# Number of revised observations
+sum(abs(alfred$difference) > 1e-8,
+    na.rm = TRUE)
+
+# Largest revision
+max(abs(alfred$difference),
+    na.rm = TRUE)
+
+# Display revised observations
+subset(
+  alfred,
+  !is.na(difference) &
+    abs(difference) > 1e-8
+)
+
+```
 
