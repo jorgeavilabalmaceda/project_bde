@@ -1334,9 +1334,12 @@ evaluated these methods over a different period of time? Our window
 includes the 2008 financial cirsis and some methods may have an
 advantage over others during periods of volatility.
 
-We measure each forecast date t with two forecast errors, one from the AR and one from PCA and then we take their loss differential d_t. (Diebold Mariano Framework)
+We measure each forecast date t with two forecast errors, one from the
+AR and one from PCA and then we take their loss differential d_t.
+(Diebold Mariano Framework)
 
 Lets begin, first we align forecasts for statistical comparison
+
 ```{r}
 # 10.2 Align forecasts for statistical comparison
 
@@ -1362,7 +1365,9 @@ stopifnot(
 
 head(forecast_comparison_37)
 ```
+
 Now we calculate squared forecast errors:
+
 ```{r}
 # 10.3 Calculate squared forecast errors
 
@@ -1384,6 +1389,7 @@ forecast_comparison_37$SE_PCA <-
 ```
 
 And now we calculate the loss differentials:
+
 ```{r}
 # Loss differentials relative to AR(1)
 
@@ -1432,10 +1438,11 @@ loss_results_37 <- data.frame(
 print(loss_results_37)
 ```
 
-This means that PCA reduces the average squared forecast loss by approx. 0.01257 wrt AR(1) over 112 evaluation months.
-
+This means that PCA reduces the average squared forecast loss by approx.
+0.01257 wrt AR(1) over 112 evaluation months.
 
 Lets check what info we have stored
+
 ```{r}
 
 # Section 11.1: Inspect stored Lasso results
@@ -1457,13 +1464,19 @@ head(lasso_37)
 head(lasso_57)
 
 ```
-Ok now lets try and understand why PCA is performing better than lasso and if we can gain an economic interpretation, we will do:
 
-Section 11.2 — Lasso variable selection: Identify which macroeconomic indicators Lasso selects most frequently across rolling windows.
-Section 11.3 — PCA factor interpretation: Examine which economic variables contribute most strongly to the principal components.
-Section 11.4 — Forecast performance over time: Investigate whether PCA's advantage is persistent or concentrated in particular economic periods.
+Ok now lets try and understand why PCA is performing better than lasso
+and if we can gain an economic interpretation, we will do:
+
+Section 11.2 — Lasso variable selection: Identify which macroeconomic
+indicators Lasso selects most frequently across rolling windows. Section
+11.3 — PCA factor interpretation: Examine which economic variables
+contribute most strongly to the principal components. Section 11.4 —
+Forecast performance over time: Investigate whether PCA's advantage is
+persistent or concentrated in particular economic periods.
 
 Lets recover the selected variables:
+
 ```{r}
 
 # 11.2 Recover Lasso variable selection
@@ -1534,6 +1547,7 @@ cat("Selection recovery successful.\n")
 ```
 
 Lets calculate selection frequencies:
+
 ```{r}
 
 # 11.2.2 Selection frequencies
@@ -1571,15 +1585,22 @@ head(frequency_37, 15)
 head(frequency_57, 15)
 
 ```
-An interesting observation is that labor-market indicators feature prominently, especially in the 57-month specification.
 
-This makes economic sense: payroll employment, sectoral employment and manufacturing overtime hours may contain information about changes in unemployment.
+An interesting observation is that labor-market indicators feature
+prominently, especially in the 57-month specification.
 
-We also observe financial indicators, such as interest-rate spreads and volatility, which could reflect broader economic conditions.
+This makes economic sense: payroll employment, sectoral employment and
+manufacturing overtime hours may contain information about changes in
+unemployment.
 
-But Lasso is selecting predictors based on predictive performance, not on their causal importance.
+We also observe financial indicators, such as interest-rate spreads and
+volatility, which could reflect broader economic conditions.
+
+But Lasso is selecting predictors based on predictive performance, not
+on their causal importance.
 
 Now we will examine the PCA factor loadings:
+
 ```{r}
 
 # 11.3.1 Interpret PCA factor loadings
@@ -1615,52 +1636,60 @@ pc2_loadings <- pc2_loadings[
 head(pc2_loadings, 15)
 
 ```
-PERMIT	0.212	New private housing units authorized by building permits
-PERMITMW	0.211	Housing permits in the Midwest
-PERMITW	0.209	Housing permits in the West
-HOUSTMW	0.200	Housing starts in the Midwest
-TB6SMFFM	0.200	Six-month Treasury bill–federal funds rate spread
-HOUSTW	0.199	Housing starts in the West
-HOUST	0.199	Total housing starts
-T1YFFM	0.194	One-year Treasury yield–federal funds rate spread
-TB3SMFFM	0.188	Three-month Treasury bill–federal funds rate spread
 
-These results suggest that PC1 captures a combination of housing-market activity and short-term interest-rate conditions.
+PERMIT 0.212 New private housing units authorized by building permits
+PERMITMW 0.211 Housing permits in the Midwest PERMITW 0.209 Housing
+permits in the West HOUSTMW 0.200 Housing starts in the Midwest TB6SMFFM
+0.200 Six-month Treasury bill–federal funds rate spread HOUSTW 0.199
+Housing starts in the West HOUST 0.199 Total housing starts T1YFFM 0.194
+One-year Treasury yield–federal funds rate spread TB3SMFFM 0.188
+Three-month Treasury bill–federal funds rate spread
 
-The housing variables are closely related economically: housing starts and permits tend to reflect conditions in residential construction.
+These results suggest that PC1 captures a combination of housing-market
+activity and short-term interest-rate conditions.
 
-The interest-rate spreads introduce a financial dimension, potentially reflecting monetary and financing conditions.
+The housing variables are closely related economically: housing starts
+and permits tend to reflect conditions in residential construction.
 
-Therefore, rather than labeling PC1 simply as a general economic activity factor, I would describe it more precisely as a housing and interest-rate factor, at least in this initial estimation window.
+The interest-rate spreads introduce a financial dimension, potentially
+reflecting monetary and financing conditions.
 
-Notice also that the largest loadings are positive. This means these variables contribute in the same direction to PC1, given the component's chosen orientation.
+Therefore, rather than labeling PC1 simply as a general economic
+activity factor, I would describe it more precisely as a housing and
+interest-rate factor, at least in this initial estimation window.
 
-However, this does not establish that higher PC1 values cause lower or higher unemployment.
+Notice also that the largest loadings are positive. This means these
+variables contribute in the same direction to PC1, given the component's
+chosen orientation.
 
+However, this does not establish that higher PC1 values cause lower or
+higher unemployment.
 
 On the other hand lets look at PC2:
 
-PCEPI	0.245	Personal consumption expenditures price index
-CPIAUCSL	0.244	Consumer price index, all urban consumers
-CPIULFSL	0.244	CPI for all items less food
-CUSR0000SA0L5	0.243	CPI excluding food and energy
-CUSR0000SA0L2	0.239	CPI excluding energy
-CUSR0000SAS	0.234	CPI for services
-CPIENGSL	0.233	CPI for energy
-CPITRNSL	0.228	CPI for transportation
+PCEPI 0.245 Personal consumption expenditures price index CPIAUCSL 0.244
+Consumer price index, all urban consumers CPIULFSL 0.244 CPI for all
+items less food CUSR0000SA0L5 0.243 CPI excluding food and energy
+CUSR0000SA0L2 0.239 CPI excluding energy CUSR0000SAS 0.234 CPI for
+services CPIENGSL 0.233 CPI for energy CPITRNSL 0.228 CPI for
+transportation
 
 Here, the interpretation is more straightforward.
 
-PC2 appears to capture common variation across inflation and consumer-price indicators.
+PC2 appears to capture common variation across inflation and
+consumer-price indicators.
 
-This is precisely the kind of dimensionality reduction PCA is designed to perform.
+This is precisely the kind of dimensionality reduction PCA is designed
+to perform.
 
-Instead of including many correlated price indices individually, PCA constructs a component summarizing their shared variation.
+Instead of including many correlated price indices individually, PCA
+constructs a component summarizing their shared variation.
 
-The fact that many price indices have similarly large loadings is consistent with the presence of a common price-related dimension in the FRED-MD dataset.
+The fact that many price indices have similarly large loadings is
+consistent with the presence of a common price-related dimension in the
+FRED-MD dataset.
 
-Remember that our forecasting model is:
-\[
+Remember that our forecasting model is: $$
 UNRATE_t
 =
 \beta_0+
@@ -1669,14 +1698,17 @@ UNRATE_t
 \sum_{j=1}^{r}\beta_{F,j}\widehat F_{t-1,j}
 +
 \varepsilon_t.
-\]
+$$
 
-Our results suggest that the extracted factors can represent economically interpretable dimensions of the macroeconomic dataset.
+Our results suggest that the extracted factors can represent
+economically interpretable dimensions of the macroeconomic dataset.
 
-In the initial 37-month estimation window:
-- PC1 primarily reflects housing-market and interest-rate variation.
-- PC2 primarily reflects inflation and consumer-price variation.
-This is consistent with the motivation for factor models in Lecture 4: a large number of macroeconomic variables may contain common information that can be summarized using relatively few estimated factors.
+In the initial 37-month estimation window: - PC1 primarily reflects
+housing-market and interest-rate variation. - PC2 primarily reflects
+inflation and consumer-price variation. This is consistent with the
+motivation for factor models in Lecture 4: a large number of
+macroeconomic variables may contain common information that can be
+summarized using relatively few estimated factors.
 
 ```{r}
 
@@ -1697,11 +1729,272 @@ data.frame(
 
 ```
 
-We can now establish three findings using the PCA methodology from Lecture 4:
-1. The macroeconomic dataset exhibits several interpretable dimensions of common variation.
-2. PCA reduces the dimensionality of the predictor matrix substantially, although the first five components do not explain all its variation.
-3. Selecting the number of factors through chronological validation generally favors parsimonious forecasting specifications.
-We must qualify the first two findings because the loadings and explained-variance results come from the initial 37-month window. They are not estimates averaged across all rolling windows.
+We can now establish three findings using the PCA methodology from
+Lecture 4: 1. The macroeconomic dataset exhibits several interpretable
+dimensions of common variation. 2. PCA reduces the dimensionality of the
+predictor matrix substantially, although the first five components do
+not explain all its variation. 3. Selecting the number of factors
+through chronological validation generally favors parsimonious
+forecasting specifications. We must qualify the first two findings
+because the loadings and explained-variance results come from the
+initial 37-month window. They are not estimates averaged across all
+rolling windows.
+
+Lets now move onto Section 11.4 — Forecast errors over time We want to
+answer two questions: 1. Does PCA outperform the AR benchmark
+consistently, or are its improvements concentrated in particular
+periods? 2. Does the relative performance of Lasso and PCA change
+between the 37- and 57-month estimation windows? We will use only
+forecast errors, squared errors, and RMSE, which are already part of our
+analysis.
+
+```{r}
+
+# 11.4 Forecast errors over time
+
+# Construct a comparison dataset for both windows
+forecast_errors_37 <- data.frame(
+  date = ar_37$date,
+  AR1 = ar_37$actual - ar_37$AR1,
+  AR_BIC = ar_37$actual - ar_37$AR_BIC,
+  Lasso = lasso_37$actual - lasso_37$Lasso,
+  PCA = pca_37$actual - pca_37$PCA
+)
+
+forecast_errors_57 <- data.frame(
+  date = ar_57$date,
+  AR1 = ar_57$actual - ar_57$AR1,
+  AR_BIC = ar_57$actual - ar_57$AR_BIC,
+  Lasso = lasso_57$actual - lasso_57$Lasso,
+  PCA = pca_57$actual - pca_57$PCA
+)
+
+# Plot forecast errors for the 37-month window
+matplot(
+  forecast_errors_37$date,
+  forecast_errors_37[, -1],
+  type = "l",
+  lty = 1,
+  xlab = "Date",
+  ylab = "Forecast error",
+  main = "Forecast errors: 37-month window"
+)
+
+abline(h = 0, lty = 2)
+
+legend(
+  "topright",
+  legend = names(forecast_errors_37)[-1],
+  col = 1:4,
+  lty = 1,
+  cex = 0.8
+)
+
+# Plot forecast errors for the 57-month window
+matplot(
+  forecast_errors_57$date,
+  forecast_errors_57[, -1],
+  type = "l",
+  lty = 1,
+  xlab = "Date",
+  ylab = "Forecast error",
+  main = "Forecast errors: 57-month window"
+)
+
+abline(h = 0, lty = 2)
+
+legend(
+  "topright",
+  legend = names(forecast_errors_57)[-1],
+  col = 1:4,
+  lty = 1,
+  cex = 0.8
+)
+
+```
+
+Lets examine RMSE directly though:
+
+```{r}
+
+# 11.4.2 Squared forecast errors
+
+# Squared errors for both windows
+squared_errors_37 <- forecast_errors_37
+squared_errors_37[-1] <- forecast_errors_37[-1]^2
+
+squared_errors_57 <- forecast_errors_57
+squared_errors_57[-1] <- forecast_errors_57[-1]^2
+
+# Summary of squared errors
+summary(squared_errors_37[-1])
+summary(squared_errors_57[-1])
+
+# Plot squared errors for the 57-month window
+matplot(
+  squared_errors_57$date,
+  squared_errors_57[, -1],
+  type = "l",
+  lty = 1,
+  xlab = "Date",
+  ylab = "Squared forecast error",
+  main = "Squared forecast errors: 57-month window"
+)
+
+legend(
+  "topright",
+  legend = names(squared_errors_57)[-1],
+  col = 1:4,
+  lty = 1,
+  cex = 0.8
+)
+
+```
+
+First, the largest forecast errors are concentrated in the earlier
+evaluation years. In particular, around 2010–2011, the AR benchmarks
+exhibit several pronounced spikes. This is consistent with the
+difficulty of forecasting unemployment during the aftermath of the
+financial crisis.
+
+Second, PCA generally reduces some of the largest errors made by the AR
+models. For example, around 2011, the AR(BIC) squared error reaches
+approximately 0.36, while PCA's is substantially smaller. This
+contributes to PCA's lower overall RMSE.
+
+Third, PCA is not uniformly better. Around 2014, PCA exhibits a
+relatively large squared-error spike, and there are other months when
+Lasso or the AR benchmarks perform better.
+
+Therefore, the evidence does not suggest that PCA dominates the other
+methods at every forecast date.
+
+Instead, its lower RMSE reflects a better average squared-error
+performance across the evaluation sample.
+
+Our descriptive results support the following conclusions: -
+Incorporating FRED-MD macroeconomic information improves RMSE relative
+to the AR benchmarks in our evaluation sample. - PCA produces the lowest
+overall RMSE for both estimation-window lengths. - Lasso and PCA can
+both make substantial errors in particular months. - The differences in
+forecast accuracy appear especially pronounced during certain periods
+rather than uniformly across the entire sample. These conclusions are
+descriptive. We have not yet established whether the observed
+differences in forecasting accuracy are statistically significant.
+
+Now following the feedback given at the first research proposal we build confidence intervals for the MSE and see potential overlaps.
+
+```{r}
+
+# 12.1 Approximate confidence intervals for mean squared forecast error
+
+mse_confidence_intervals <- function(squared_errors) {
+
+  results <- data.frame(
+    Model = names(squared_errors)[-1],
+    MSE = NA_real_,
+    SE = NA_real_,
+    Lower_95 = NA_real_,
+    Upper_95 = NA_real_
+  )
+
+  for (i in seq_along(results$Model)) {
+
+    errors <- squared_errors[[results$Model[i]]]
+
+    results$MSE[i] <- mean(errors)
+    results$SE[i] <- sd(errors) / sqrt(length(errors))
+
+    results$Lower_95[i] <-
+      results$MSE[i] - 1.96 * results$SE[i]
+
+    results$Upper_95[i] <-
+      results$MSE[i] + 1.96 * results$SE[i]
+  }
+
+  return(results)
+}
+
+# Confidence intervals for both rolling windows
+ci_37 <- mse_confidence_intervals(squared_errors_37)
+ci_57 <- mse_confidence_intervals(squared_errors_57)
+
+ci_37
+ci_57
+
+```
+
+
+Lets plot them too
+```{r}
+
+# 12.2 Plot 95% confidence intervals for MSE
+
+plot_mse_ci <- function(results, window_size) {
+
+  positions <- seq_len(nrow(results))
+
+  plot(
+    results$MSE, positions,
+    xlim = range(c(results$Lower_95, results$Upper_95)),
+    ylim = c(0.5, nrow(results) + 0.5),
+    yaxt = "n",
+    pch = 19,
+    xlab = "Mean squared forecast error (MSE)",
+    ylab = "",
+    main = paste("95% MSE confidence intervals:",
+                 window_size, "months")
+  )
+
+  axis(
+    2,
+    at = positions,
+    labels = results$Model,
+    las = 1
+  )
+
+  segments(
+    x0 = results$Lower_95,
+    y0 = positions,
+    x1 = results$Upper_95,
+    y1 = positions,
+    lwd = 2
+  )
+
+  abline(v = results$MSE[results$Model == "PCA"],
+         lty = 2, col = "gray")
+}
+
+# Plot both estimation windows
+plot_mse_ci(ci_37, 37)
+plot_mse_ci(ci_57, 57)
+
+```
+
+
+Each dot represents the estimated MSE, and the horizontal line represents its approximate 95% confidence interval. Further left means lower forecast error.
+
+From your tables, PCA has the lowest MSE for both windows, but the intervals overlap considerably. We therefore cannot conclude from these plots alone that the differences are statistically significant.
+
+Remember that these intervals use the simple standard-error formula from Section 12.1, which does not account for possible serial dependence in the squared forecast errors.
+This means that, although PCA performs best descriptively, the separate confidence intervals do not establish that its forecasting advantage is statistically significant.
+We can observe three things:
+
+First, high-dimensional macroeconomic information appears useful for prediction in our sample.
+
+Both Lasso and PCA achieve lower MSE than the autoregressive benchmarks, suggesting that the additional FRED-MD information can improve forecasting accuracy.
+
+Second, PCA performs better than Lasso in both specifications.
+
+This is consistent with the factor-model motivation from Lecture 4: a large macroeconomic dataset may contain common information that can be summarized by a relatively small number of principal components.
+
+However, this does not prove that the underlying data-generating process has a factor structure or that PCA will always outperform Lasso.
+
+Third, longer estimation windows appear particularly beneficial for Lasso.
+
+Lasso must estimate coefficients and select relevant predictors. Having more observations may improve the stability of this procedure (This is a plausible explanation, rather than something established by our current results).
+
+To conclude, the confidence interval analysis provides an indication of uncertainty surrounding the forecasting performance of the competing models. PCA achieves the lowest mean squared forecast error under both estimation-window specifications, followed by Lasso. However, the approximate 95% confidence intervals overlap substantially across models. Since these intervals are constructed separately for each model and do not account for possible serial dependence in squared forecast errors, they do not establish whether the observed differences in predictive accuracy are statistically significant. Nevertheless, the point estimates consistently favor the high-dimensional forecasting approaches, particularly PCA.
 
 
 
