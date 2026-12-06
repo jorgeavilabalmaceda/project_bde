@@ -1,31 +1,32 @@
-
 ---
 title: "High-Dimensional Macroeconomic Forecasting of US Unemployment"
 subtitle: "AR Benchmarks, Lasso and Principal Component Methods"
 output: html_notebook
+editor_options: 
+  markdown: 
+    wrap: 72
 ---
 
 ## 1. Research objective
 
 This project investigates whether a high-dimensional set of
-macroeconomic indicators improves forecasts of the US unemployment
-rate relative to conventional autoregressive models.
+macroeconomic indicators improves forecasts of the US unemployment rate
+relative to conventional autoregressive models.
 
 Building on Nagao et al. (2019), we compare three approaches:
 
-1. Autoregressive forecasting (AR)
-2. Lasso regression
-3. Principal-component-based factor forecasting
+1.  Autoregressive forecasting (AR)
+2.  Lasso regression
+3.  Principal-component-based factor forecasting
 
-We use monthly US unemployment data and the December 2018
-vintage of FRED-MD over January 2004–June 2018.
+We use monthly US unemployment data and the December 2018 vintage of
+FRED-MD over January 2004–June 2018.
 
-Forecasts will be evaluated over March 2009–June 2018,
-using rolling estimation windows of 37 and 57 months.
+Forecasts will be evaluated over March 2009–June 2018, using rolling
+estimation windows of 37 and 57 months.
 
-The analysis is retrospective rather than a fully real-time
-forecasting exercise, since FRED-MD contains revised
-historical observations.
+The analysis is retrospective rather than a fully real-time forecasting
+exercise, since FRED-MD contains revised historical observations.
 
 Here we set up the data
 
@@ -77,8 +78,8 @@ range(unemployment$date)
 summary(unemployment$UNRATE)
 
 ```
-Lets import FRED MD data:
 
+Lets import FRED MD data:
 
 ```{r}
 
@@ -140,20 +141,20 @@ table(fred_tcodes)
 
 ## 5. FRED-MD transformations
 
-The FRED-MD dataset contains macroeconomic variables measured
-in different units and with different time-series properties.
+The FRED-MD dataset contains macroeconomic variables measured in
+different units and with different time-series properties.
 
-Following the transformation codes supplied with FRED-MD,
-we transform each series before constructing the
-forecasting predictor matrix.
+Following the transformation codes supplied with FRED-MD, we transform
+each series before constructing the forecasting predictor matrix.
 
-Transformations are applied to the full historical dataset
-before restricting the sample, preserving observations
-required for differencing.
+Transformations are applied to the full historical dataset before
+restricting the sample, preserving observations required for
+differencing.
 
-The unemployment rate is excluded from the additional
-FRED-MD predictor set because it is already included
-separately as an autoregressive predictor.
+The unemployment rate is excluded from the additional FRED-MD predictor
+set because it is already included separately as an autoregressive
+predictor.
+
 ```{r}
 
 
@@ -172,7 +173,7 @@ transform_fred <- function(x, code) {
   }
 
   if (code == 3) {
-    return(c(NA_real_, NA_real_, diff(x, 2)))
+    return(c(NA_real_, NA_real_, diff(x, differences = 2)))
   }
 
   if (code == 4) {
@@ -236,19 +237,18 @@ sum(is.infinite(as.matrix(fred_sample[-1])))
 
 ## 6. Constructing the forecasting dataset
 
-We consider one-month-ahead forecasts of the US unemployment
-rate.
+We consider one-month-ahead forecasts of the US unemployment rate.
 
-The dependent variable is UNRATE in month t. The explanatory
-variables are dated t-1, including lagged unemployment and
-the transformed FRED-MD indicators.
+The dependent variable is UNRATE in month t. The explanatory variables
+are dated t-1, including lagged unemployment and the transformed FRED-MD
+indicators.
 
-Using lagged predictors establishes a common forecasting
-horizon across AR, Lasso and PCA.
+Using lagged predictors establishes a common forecasting horizon across
+AR, Lasso and PCA.
 
-Because we use a fixed December 2018 FRED-MD vintage,
-the analysis is retrospective and does not reproduce
-the exact information available to forecasters in real time.
+Because we use a fixed December 2018 FRED-MD vintage, the analysis is
+retrospective and does not reproduce the exact information available to
+forecasters in real time.
 
 ```{r}
 # 6. Building our forecasting data set
@@ -314,4 +314,1398 @@ tail(forecast_data[, 1:5])
 ncol(forecast_data) - 3
 
 ```
+
+## 7. Autoregressive forecasting benchmarks
+
+We first estimate conventional autoregressive models to establish
+benchmarks for the high-dimensional methods.
+
+Two specifications are considered:
+
+1.  AR(1), using the previous month's unemployment rate.
+2.  AR(p), where p is selected from 1, 2, 3, 4 by BIC.
+
+Both models are estimated recursively over rolling windows of 37 and 57
+observations.
+
+Forecasts are evaluated over March 2009–June 2018 (where data was
+sampled as in Nagao et al. from january 2004 towards June 2018). The
+same forecast dates and estimation windows will subsequently be used for
+Lasso and PCA.
+
+```{r}
+
+#7.1 Unemployment lags
+
+# Create lags 2, 3 and 4 from the original
+# unemployment series
+
+for (p in 2:4) {
+
+  lagged_values <- c(
+    rep(NA_real_, p),
+    head(unemployment$UNRATE, -p)
+  )
+
+  forecast_data[[paste0("UNRATE_lag", p)]] <-
+    lagged_values[
+      match(forecast_data$date, unemployment$date)
+    ]
+}
+
+# Verify the lag construction
+head(
+  forecast_data[
+    , c(
+      "date",
+      "UNRATE",
+      paste0("UNRATE_lag", 1:4)
+    )
+  ],
+  6
+)
+
+```
+
+We need to define the rolling forecast function:
+
+```{r}
+
+# 7.2 ROLLING AR FORECASTS
+
+rolling_ar <- function(data, window_size, max_lag = 4) {
+
+  forecast_dates <- seq(
+    as.Date("2009-03-01"),
+    as.Date("2018-06-01"),
+    by = "month"
+  )
+
+  results <- data.frame(
+    date = forecast_dates,
+    actual = NA_real_,
+    AR1 = NA_real_,
+    AR_BIC = NA_real_,
+    selected_lag = NA_integer_
+  )
+
+  for (i in seq_along(forecast_dates)) {
+
+    # Row corresponding to the forecast month
+    forecast_row <- which(
+      data$date == forecast_dates[i]
+    )
+
+    # Previous observations for estimation
+    train_rows <- (forecast_row - window_size):
+                  (forecast_row - 1)
+
+    train <- data[train_rows, , drop = FALSE]
+
+    test <- data[forecast_row, , drop = FALSE]
+
+    # -------------------------------
+    # AR(1)
+    # -------------------------------
+
+    fit_ar1 <- lm(
+      UNRATE ~ UNRATE_lag1,
+      data = train
+    )
+
+    results$AR1[i] <- predict(
+      fit_ar1,
+      newdata = test
+    )
+
+    # -------------------------------
+    # AR(p), BIC selection
+    # -------------------------------
+
+    bic_values <- numeric(max_lag)
+
+    models <- vector("list", max_lag)
+
+    for (p in 1:max_lag) {
+
+      formula_p <- as.formula(
+        paste(
+          "UNRATE ~",
+          paste(
+            paste0("UNRATE_lag", 1:p),
+            collapse = " + "
+          )
+        )
+      )
+
+      models[[p]] <- lm(
+        formula_p,
+        data = train
+      )
+
+      bic_values[p] <- BIC(models[[p]])
+    }
+
+    best_p <- which.min(bic_values)
+
+    results$selected_lag[i] <- best_p
+
+    results$AR_BIC[i] <- predict(
+      models[[best_p]],
+      newdata = test
+    )
+
+    results$actual[i] <- test$UNRATE
+  }
+
+  return(results)
+}
+
+```
+
+And now run both estimation windows:
+
+```{r}
+
+# ==========================================
+# 7.3 GENERATE AR FORECASTS
+# ==========================================
+
+ar_37 <- rolling_ar(
+  forecast_data,
+  window_size = 37
+)
+
+ar_57 <- rolling_ar(
+  forecast_data,
+  window_size = 57
+)
+
+# Verify the number of forecasts
+nrow(ar_37)
+nrow(ar_57)
+
+# Inspect the results
+head(ar_37)
+head(ar_57)
+
+# Calculate RMSE
+rmse <- function(actual, predicted) {
+  sqrt(mean((actual - predicted)^2))
+}
+
+ar_results <- data.frame(
+  Window = c(37, 57),
+
+  AR1_RMSE = c(
+    rmse(ar_37$actual, ar_37$AR1),
+    rmse(ar_57$actual, ar_57$AR1)
+  ),
+
+  AR_BIC_RMSE = c(
+    rmse(ar_37$actual, ar_37$AR_BIC),
+    rmse(ar_57$actual, ar_57$AR_BIC)
+  )
+)
+
+print(ar_results)
+
+# Frequency of selected lag orders
+table(ar_37$selected_lag)
+table(ar_57$selected_lag)
+
+```
+
+We explicitly check if every training window is complete and
+chronological
+
+```{r}
+
+stopifnot(
+  nrow(ar_37) == 112,
+  nrow(ar_57) == 112,
+  identical(ar_37$date, ar_57$date),
+  !anyNA(ar_37),
+  !anyNA(ar_57)
+)
+
+```
+
+The results of the previous 4 chunks:
+
+```{r}
+print(ar_results)
+
+table(ar_37$selected_lag)
+
+table(ar_57$selected_lag)
+```
+
+###Section 8: We move onto implementing the Rolling lasso forecasting.
+We dont penalize the intercept nor the coefficients on lags of
+unemployment but we penalize the coefficients of macroeconomic indicator
+using the lasso
+
+```{r}
+
+
+# 8. ROLLING LASSO FORECASTING
+
+# 8.1 Prepare the predictor matrix
+
+# The macroeconomic predictors are the 126 FRED-MD series.
+# Exclude the date, dependent variable and all UNRATE lags.
+
+macro_names <- setdiff(
+  names(forecast_data),
+  c("date", "UNRATE",
+    paste0("UNRATE_lag", 1:4))
+)
+
+# Construct predictor matrix
+X_lasso <- as.matrix(
+  forecast_data[, c("UNRATE_lag1", macro_names)]
+)
+
+# Dependent variable
+y_lasso <- forecast_data$UNRATE
+
+# Penalty factors:
+# 0 = not penalized
+# 1 = penalized
+penalty_lasso <- c(
+  0,
+  rep(1, length(macro_names))
+)
+
+# Verify dimensions and specification
+dim(X_lasso)
+length(y_lasso)
+length(macro_names)
+table(penalty_lasso)
+
+# Verify alignment and missing observations
+stopifnot(
+  nrow(X_lasso) == length(y_lasso),
+  length(macro_names) == 126,
+  ncol(X_lasso) == 127,
+  !anyNA(X_lasso),
+  !anyNA(y_lasso),
+  all(is.finite(X_lasso)),
+  all(is.finite(y_lasso)),
+  identical(colnames(X_lasso)[1], "UNRATE_lag1")
+)
+
+```
+
+So now we need to choose which regularization we want to apply onto our
+parameter lambda. A larger lambda produces stronger penalization and
+generally selects fewer macroeconomic predictors.
+
+A smaller lambda allows more predictors to enter the model.
+
+We want to choose lambda based on forecasting performance rather than
+selecting it arbitrarily. With ordinary random-fold cross-validation,
+observations from later months can enter the training sample while
+earlier months are used for validation.
+
+For our forecasting application, a more appropriate approach is
+expanding-window chronological validation.
+
+```{r}
+
+# 8.2 Chronological selection of lambda
+
+library(glmnet)
+
+select_lambda <- function(X_train, y_train,
+                          penalty_factor,
+                          min_train = 20) {
+
+  n <- nrow(X_train)
+
+  stopifnot(
+    n == length(y_train),
+    n > min_train,
+    ncol(X_train) == length(penalty_factor)
+  )
+
+  # Construct a common lambda grid using only
+  # the current training window
+  initial_fit <- glmnet(
+    x = X_train,
+    y = y_train,
+    alpha = 1,
+    penalty.factor = penalty_factor,
+    standardize = TRUE
+  )
+
+  lambda_grid <- initial_fit$lambda
+
+  # Store validation errors for each lambda
+  validation_errors <- matrix(
+    NA_real_,
+    nrow = n - min_train,
+    ncol = length(lambda_grid)
+  )
+
+  # Expanding-window validation
+  for (i in seq.int(min_train + 1, n)) {
+
+    train_rows <- seq_len(i - 1)
+
+    fit <- glmnet(
+      x = X_train[train_rows, , drop = FALSE],
+      y = y_train[train_rows],
+      alpha = 1,
+      lambda = lambda_grid,
+      penalty.factor = penalty_factor,
+      standardize = TRUE
+    )
+
+    predictions <- as.numeric(
+      predict(
+        fit,
+        newx = X_train[i, , drop = FALSE],
+        s = lambda_grid
+      )
+    )
+
+    validation_errors[
+      i - min_train,
+    ] <- (y_train[i] - predictions)^2
+  }
+
+  # Mean squared validation error
+  mean_errors <- colMeans(validation_errors)
+
+  # Select lambda with lowest validation error
+  best_lambda <- lambda_grid[
+    which.min(mean_errors)
+  ]
+
+  return(best_lambda)
+}
+```
+
+And let us test on one estimation window before proceeding with the
+whole rolling procedure
+
+```{r}
+
+# Test lambda selection on the first 37 observations
+
+test_lambda_37 <- select_lambda(
+  X_train = X_lasso[1:37, , drop = FALSE],
+  y_train = y_lasso[1:37],
+  penalty_factor = penalty_lasso,
+  min_train = 20
+)
+
+test_lambda_37
+```
+
+No visible problems so lets continue now with the whole procedure on 37
+and 57 rolling windows. This function uses the same forecast dates as
+our AR benchmarks did previously and selects the penalty separately for
+each estimation window (we use glmnet to handle standardization using
+the current training sample, so we do not need to standardize the entire
+dataset beforehand).
+
+```{r}
+# 8.3 Rolling Lasso forecasts
+
+rolling_lasso <- function(forecast_data,
+                          X_lasso,
+                          y_lasso,
+                          penalty_lasso,
+                          window_size) {
+
+  # Use exactly the same forecast dates as the AR benchmarks
+  forecast_dates <- ar_37$date
+
+  results <- data.frame(
+    date = forecast_dates,
+    actual = NA_real_,
+    Lasso = NA_real_,
+    lambda = NA_real_,
+    n_selected = NA_integer_
+  )
+
+  for (i in seq_along(forecast_dates)) {
+
+    # Locate the observation being forecast
+    forecast_row <- match(
+      forecast_dates[i],
+      forecast_data$date
+    )
+
+    # Previous observations constitute the training window
+    train_rows <- seq.int(
+      forecast_row - window_size,
+      forecast_row - 1
+    )
+
+    stopifnot(
+      length(train_rows) == window_size,
+      min(train_rows) >= 1,
+      max(train_rows) < forecast_row
+    )
+
+    X_train <- X_lasso[train_rows, , drop = FALSE]
+    y_train <- y_lasso[train_rows]
+
+    X_test <- X_lasso[forecast_row, , drop = FALSE]
+
+    # Select lambda using chronological validation
+    best_lambda <- select_lambda(
+      X_train = X_train,
+      y_train = y_train,
+      penalty_factor = penalty_lasso,
+      min_train = 20
+    )
+
+    # Estimate Lasso on the complete training window
+    fit <- glmnet(
+      x = X_train,
+      y = y_train,
+      alpha = 1,
+      lambda = best_lambda,
+      penalty.factor = penalty_lasso,
+      standardize = TRUE
+    )
+
+    # Generate forecast
+    prediction <- as.numeric(
+      predict(fit, newx = X_test)
+    )
+
+    # Count selected macroeconomic predictors
+    coefficients <- as.matrix(coef(fit))
+
+    n_selected <- sum(
+      coefficients[
+        macro_names,
+        1
+      ] != 0
+    )
+
+    # Store results
+    results$actual[i] <- y_lasso[forecast_row]
+    results$Lasso[i] <- prediction
+    results$lambda[i] <- best_lambda
+    results$n_selected[i] <- n_selected
+  }
+
+  return(results)
+}
+```
+
+Now we run both rolling window specifications:
+
+```{r}
+# 37-month rolling window
+lasso_37 <- rolling_lasso(
+  forecast_data = forecast_data,
+  X_lasso = X_lasso,
+  y_lasso = y_lasso,
+  penalty_lasso = penalty_lasso,
+  window_size = 37
+)
+
+# 57-month rolling window
+lasso_57 <- rolling_lasso(
+  forecast_data = forecast_data,
+  X_lasso = X_lasso,
+  y_lasso = y_lasso,
+  penalty_lasso = penalty_lasso,
+  window_size = 57
+)
+
+# Verify results
+dim(lasso_37)
+dim(lasso_57)
+
+head(lasso_37)
+head(lasso_57)
+
+stopifnot(
+  nrow(lasso_37) == 112,
+  nrow(lasso_57) == 112,
+  identical(lasso_37$date, ar_37$date),
+  identical(lasso_57$date, ar_57$date),
+  !anyNA(lasso_37),
+  !anyNA(lasso_57)
+)
+```
+
+Now we calculate the RMSE to compare results
+
+```{r}
+
+
+# 8.4 Lasso forecasting accuracy
+
+lasso_results <- data.frame(
+  Window = c(37, 57),
+  Lasso_RMSE = c(
+    rmse(lasso_37$actual, lasso_37$Lasso),
+    rmse(lasso_57$actual, lasso_57$Lasso)
+  ),
+  Average_Selected = c(
+    mean(lasso_37$n_selected),
+    mean(lasso_57$n_selected)
+  )
+)
+
+print(lasso_results)
+```
+
+So incorporating the FRED-MD database and using high dimensional methods
+(penalized regression: lasso) does indeed have a lower RMSE than the
+conventional AR models.
+
+###Factors via PCA for forecasting, do we have improvement? We start by
+constructing common factors from macroeconomic variables from our
+FRED-MD database and produce a lower dimensional representation via PCA
+and obtaining r factors. Having done this we can use OLS.
+
+Here we prepare the predictor matrix. We only want macroeconomic
+predictors for PCA and exclude UNRATE_lag1 in the calculation because it
+will enter the forecasting regression separately.
+
+```{r}
+
+# 9.2 Prepare the macroeconomic predictor matrix
+
+# Extract the 126 macroeconomic predictors
+X_pca <- as.matrix(
+  forecast_data[, macro_names]
+)
+
+# Dependent variable
+y_pca <- forecast_data$UNRATE
+
+# Autoregressive predictor
+ar_pca <- forecast_data$UNRATE_lag1
+
+# Verify dimensions
+dim(X_pca)
+length(y_pca)
+length(ar_pca)
+
+# Verify alignment and missing observations
+stopifnot(
+  nrow(X_pca) == length(y_pca),
+  nrow(X_pca) == length(ar_pca),
+  ncol(X_pca) == 126,
+  !anyNA(X_pca),
+  !anyNA(y_pca),
+  !anyNA(ar_pca),
+  all(is.finite(X_pca)),
+  all(is.finite(y_pca)),
+  all(is.finite(ar_pca)),
+  identical(
+    forecast_data$date,
+    as.Date(forecast_data$date)
+  )
+)
+
+```
+
+Now remember that PCA identifies directions of maximum variance and our
+FRED-MD series measure different economic quantities and have different
+variances even after we have applied transformations, so we calculate
+Z_ij= X_j,t - X\^BAR_j / s_j : the mean and standard deviation must be
+calculated using only the observations inside each rolling estimation
+window.
+
+Our first try with one estimation window
+
+```{r}
+
+# 9.4 PCA on the first 37 observations
+
+# Select the first 37 observations
+X_train_pca <- X_pca[1:37, , drop = FALSE]
+
+# Estimate principal components
+pca_test <- prcomp(
+  X_train_pca,
+  center = TRUE,
+  scale. = TRUE
+)
+
+# Inspect the PCA output
+summary(pca_test)
+
+# Number of estimated components
+ncol(pca_test$x)
+
+# Proportion of variance explained by each component
+variance_explained <- pca_test$sdev^2 /
+  sum(pca_test$sdev^2)
+
+# First 10 components
+round(variance_explained[1:10], 4)
+
+# Cumulative explained variance
+round(cumsum(variance_explained[1:10]), 4)
+
+```
+
+Here we can see that the first ten components explain approximately 68%
+of variation in 126 predictors, showing how PCA can really reduce
+dimensionality while preserving a lot of macroeconomic variation (we
+haven't concluded yet!)
+
+Now we need to decide how many principal components should enter the
+unemployment forecasting regression, to be consistent with our lasso
+procedure we use a chronological validation approach within each rolling
+estimation window.
+
+We will see how each candidate factor behaves for r=1,...,5; Where for
+each one we run PCA using available training observations, extract first
+r components, estimate unemployment on its lag and these components
+using OLS. Then we predict the next observation using chronological
+validation exercise and finally we select the value of r with the lowest
+average squared validation error.
+
+This is our factor selection function:
+
+```{r}
+
+# 9.5 Select the number of factors using chronological validation
+
+select_factors <- function(X_train, y_train, ar_train,
+                           max_factors = 5, min_train = 20) {
+
+  n <- nrow(X_train)
+  candidate_factors <- 1:max_factors
+
+  validation_errors <- matrix(
+    NA_real_,
+    nrow = n - min_train,
+    ncol = length(candidate_factors)
+  )
+
+  for (i in min_train:(n - 1)) {
+
+    # Observations available at this validation origin
+    X_inner <- X_train[1:i, , drop = FALSE]
+    y_inner <- y_train[1:i]
+    ar_inner <- ar_train[1:i]
+
+    # Exclude predictors with zero variance
+    usable <- apply(X_inner, 2, sd) > 0
+
+    X_inner <- X_inner[, usable, drop = FALSE]
+
+    # PCA using only historical observations
+    pca_inner <- prcomp(
+      X_inner,
+      center = TRUE,
+      scale. = TRUE
+    )
+
+    # Historical factor scores
+    F_inner <- pca_inner$x
+
+    # Factors for the next validation observation
+    F_next <- predict(
+      pca_inner,
+      newdata = X_train[i + 1, usable, drop = FALSE]
+    )
+
+    for (r in candidate_factors) {
+
+      if (r > min(i - 1, ncol(X_inner))) next
+
+      # Regression dataset
+      regression_data <- data.frame(
+        y = y_inner,
+        ar = ar_inner,
+        F_inner[, 1:r, drop = FALSE]
+      )
+
+      names(regression_data) <- c(
+        "y", "ar", paste0("PC", 1:r)
+      )
+
+      # Estimate factor-augmented regression
+      fit <- lm(y ~ ., data = regression_data)
+
+      # Next-observation predictors
+      new_data <- data.frame(
+        ar = ar_train[i + 1],
+        matrix(F_next[1, 1:r], nrow = 1)
+      )
+
+      names(new_data) <- c(
+        "ar", paste0("PC", 1:r)
+      )
+
+      # One-step-ahead validation prediction
+      prediction <- predict(fit, newdata = new_data)
+
+      validation_errors[
+        i - min_train + 1, r
+      ] <- (y_train[i + 1] - prediction)^2
+    }
+  }
+
+  # Mean squared validation errors
+  mean_errors <- colMeans(
+    validation_errors,
+    na.rm = TRUE
+  )
+
+  # Number of factors with lowest validation error
+  best_r <- candidate_factors[which.min(mean_errors)]
+
+  return(list(
+    best_r = best_r,
+    validation_MSE = mean_errors
+  ))
+}
+
+```
+
+Before applying the whole rolling procedure I'd rather test and then
+scale just so I can catch mistakes here and there:
+
+```{r}
+
+# Test factor selection on the first 37 observations
+
+test_factors_37 <- select_factors(
+  X_train = X_pca[1:37, , drop = FALSE],
+  y_train = y_pca[1:37],
+  ar_train = ar_pca[1:37],
+  max_factors = 5,
+  min_train = 20
+)
+
+# Selected number of factors
+test_factors_37$best_r
+
+# Validation MSE for each candidate
+test_factors_37$validation_MSE
+
+```
+
+So the first principal component produces the lowest validation MSE, so
+more factors do not necessarily improve unemployment forecasting for
+this particular training window. Lets see how this will behave at scale.
+For each of our 112 forecast dates, and for each estimation window of 37
+or 57 months, we will: 1. Select the historical estimation observations.
+2. Choose the number of factors through chronological validation. 3.
+Re-estimate PCA using the complete estimation window. 4. Estimate the
+factor-augmented unemployment regression using OLS. 5. Produce the next
+forecast. 6. Store the forecast, selected factor count, and actual
+unemployment rate.
+
+```{r}
+
+# 9.6 Rolling PCA forecasting function
+
+rolling_pca <- function(forecast_data, X_pca, y_pca,
+                        ar_pca, window_size,
+                        max_factors = 5,
+                        min_train = 20) {
+
+  # Use the same forecast dates as our AR and Lasso models
+  forecast_indices <- which(
+    forecast_data$date %in% ar_37$date
+  )
+
+  results <- data.frame(
+    date = forecast_data$date[forecast_indices],
+    actual = y_pca[forecast_indices],
+    PCA = NA_real_,
+    n_factors = NA_integer_
+  )
+
+  for (k in seq_along(forecast_indices)) {
+
+    i <- forecast_indices[k]
+
+    # Rolling estimation window: observations before date i
+    train_rows <- (i - window_size):(i - 1)
+
+    X_train <- X_pca[train_rows, , drop = FALSE]
+    y_train <- y_pca[train_rows]
+    ar_train <- ar_pca[train_rows]
+
+    # Select number of factors through chronological validation
+    factor_selection <- select_factors(
+      X_train = X_train,
+      y_train = y_train,
+      ar_train = ar_train,
+      max_factors = max_factors,
+      min_train = min_train
+    )
+
+    r <- factor_selection$best_r
+
+    # Remove constant predictors within this training window
+    usable <- apply(X_train, 2, sd) > 0
+
+    X_train <- X_train[, usable, drop = FALSE]
+
+    # Estimate PCA using only the rolling training window
+    pca_fit <- prcomp(
+      X_train,
+      center = TRUE,
+      scale. = TRUE
+    )
+
+    # Extract the selected principal components
+    F_train <- pca_fit$x[, 1:r, drop = FALSE]
+
+    # Construct the regression dataset
+    regression_data <- data.frame(
+      y = y_train,
+      ar = ar_train,
+      F_train
+    )
+
+    names(regression_data) <- c(
+      "y", "ar", paste0("PC", 1:r)
+    )
+
+    # Estimate the factor-augmented regression
+    fit <- lm(y ~ ., data = regression_data)
+
+    # Project the next observation onto the estimated components
+    F_next <- predict(
+      pca_fit,
+      newdata = X_pca[i, usable, drop = FALSE]
+    )
+
+    # Construct the next-observation predictors
+    new_data <- data.frame(
+      ar = ar_pca[i],
+      matrix(F_next[1, 1:r], nrow = 1)
+    )
+
+    names(new_data) <- c(
+      "ar", paste0("PC", 1:r)
+    )
+
+    # Generate forecast
+    results$PCA[k] <- as.numeric(
+      predict(fit, newdata = new_data)
+    )
+
+    results$n_factors[k] <- r
+  }
+
+  return(results)
+}
+
+```
+
+Lets run both rolling window specifications:
+
+```{r}
+
+# 37-month rolling PCA
+pca_37 <- rolling_pca(
+  forecast_data = forecast_data,
+  X_pca = X_pca,
+  y_pca = y_pca,
+  ar_pca = ar_pca,
+  window_size = 37
+)
+
+# 57-month rolling PCA
+pca_57 <- rolling_pca(
+  forecast_data = forecast_data,
+  X_pca = X_pca,
+  y_pca = y_pca,
+  ar_pca = ar_pca,
+  window_size = 57
+)
+
+# Inspect results
+dim(pca_37)
+dim(pca_57)
+
+head(pca_37)
+head(pca_57)
+
+```
+
+And lets verify this forecasting procedure
+
+```{r}
+
+# Verify the rolling PCA results
+
+stopifnot(
+  nrow(pca_37) == 112,
+  nrow(pca_57) == 112,
+  identical(pca_37$date, ar_37$date),
+  identical(pca_57$date, ar_57$date),
+  identical(pca_37$date, lasso_37$date),
+  identical(pca_57$date, lasso_57$date),
+  !anyNA(pca_37$PCA),
+  !anyNA(pca_57$PCA),
+  all(is.finite(pca_37$PCA)),
+  all(is.finite(pca_57$PCA)),
+  all(pca_37$n_factors %in% 1:5),
+  all(pca_57$n_factors %in% 1:5)
+)
+
+```
+
+And finally lets evaluate forecasting accuracy
+
+```{r}
+
+# 9.7 PCA forecasting accuracy
+
+pca_results <- data.frame(
+  Window = c(37, 57),
+  PCA_RMSE = c(
+    rmse(pca_37$actual, pca_37$PCA),
+    rmse(pca_57$actual, pca_57$PCA)
+  ),
+  Average_Factors = c(
+    mean(pca_37$n_factors),
+    mean(pca_57$n_factors)
+  )
+)
+
+print(pca_results)
+
+# Frequency of selected factor counts
+table(pca_37$n_factors)
+table(pca_57$n_factors)
+
+```
+
+Now lets compare AR, Lasso and PCA
+
+```{r}
+
+# 9.8 Comparison of forecasting methods
+
+comparison_results <- data.frame(
+  Window = c(37, 57),
+
+  AR1_RMSE = c(
+    rmse(ar_37$actual, ar_37$AR1),
+    rmse(ar_57$actual, ar_57$AR1)
+  ),
+
+  AR_BIC_RMSE = c(
+    rmse(ar_37$actual, ar_37$AR_BIC),
+    rmse(ar_57$actual, ar_57$AR_BIC)
+  ),
+
+  Lasso_RMSE = c(
+    rmse(lasso_37$actual, lasso_37$Lasso),
+    rmse(lasso_57$actual, lasso_57$Lasso)
+  ),
+
+  PCA_RMSE = c(
+    rmse(pca_37$actual, pca_37$PCA),
+    rmse(pca_57$actual, pca_57$PCA)
+  )
+)
+
+print(comparison_results)
+
+```
+
+So we see that PCA has the smallest RMSE in this evaluation period, so
+it seems that for this framework summarizing with common factors is more
+effective than selecting individual indicators (note that this isnt
+proof that the DGP indeed has a factor structure!)
+
+Now we need to verify if these claims are statistically significant.
+
+First we have to note that our results so far are all based on out of
+sample RMSEs where we observe that PCA performs the "best", but this
+could be due to sampling variation. So would PCA outperform AR(1) if we
+evaluated these methods over a different period of time? Our window
+includes the 2008 financial cirsis and some methods may have an
+advantage over others during periods of volatility.
+
+We measure each forecast date t with two forecast errors, one from the AR and one from PCA and then we take their loss differential d_t. (Diebold Mariano Framework)
+
+Lets begin, first we align forecasts for statistical comparison
+```{r}
+# 10.2 Align forecasts for statistical comparison
+
+forecast_comparison_37 <- data.frame(
+  date = ar_37$date,
+  actual = ar_37$actual,
+  AR1 = ar_37$AR1,
+  AR_BIC = ar_37$AR_BIC,
+  Lasso = lasso_37$Lasso,
+  PCA = pca_37$PCA
+)
+
+# Verify the number of forecasts
+dim(forecast_comparison_37)
+
+# Verify all models have the same actual values
+stopifnot(
+  identical(ar_37$date, lasso_37$date),
+  identical(ar_37$date, pca_37$date),
+  isTRUE(all.equal(ar_37$actual, lasso_37$actual)),
+  isTRUE(all.equal(ar_37$actual, pca_37$actual))
+)
+
+head(forecast_comparison_37)
+```
+Now we calculate squared forecast errors:
+```{r}
+# 10.3 Calculate squared forecast errors
+
+forecast_comparison_37$SE_AR1 <-
+  (forecast_comparison_37$actual -
+     forecast_comparison_37$AR1)^2
+
+forecast_comparison_37$SE_AR_BIC <-
+  (forecast_comparison_37$actual -
+     forecast_comparison_37$AR_BIC)^2
+
+forecast_comparison_37$SE_Lasso <-
+  (forecast_comparison_37$actual -
+     forecast_comparison_37$Lasso)^2
+
+forecast_comparison_37$SE_PCA <-
+  (forecast_comparison_37$actual -
+     forecast_comparison_37$PCA)^2
+```
+
+And now we calculate the loss differentials:
+```{r}
+# Loss differentials relative to AR(1)
+
+forecast_comparison_37$d_AR_Lasso <-
+  forecast_comparison_37$SE_AR1 -
+  forecast_comparison_37$SE_Lasso
+
+forecast_comparison_37$d_AR_PCA <-
+  forecast_comparison_37$SE_AR1 -
+  forecast_comparison_37$SE_PCA
+
+# Lasso versus PCA
+
+forecast_comparison_37$d_Lasso_PCA <-
+  forecast_comparison_37$SE_Lasso -
+  forecast_comparison_37$SE_PCA
+
+# BIC-selected AR versus PCA
+
+forecast_comparison_37$d_ARBIC_PCA <-
+  forecast_comparison_37$SE_AR_BIC -
+  forecast_comparison_37$SE_PCA
+```
+
+And we examine the average loss differentials:
+
+```{r}
+# 10.4 Average loss differentials
+
+loss_results_37 <- data.frame(
+  Comparison = c(
+    "AR(1) vs Lasso",
+    "AR(1) vs PCA",
+    "Lasso vs PCA",
+    "AR(BIC) vs PCA"
+  ),
+
+  Mean_Loss_Difference = c(
+    mean(forecast_comparison_37$d_AR_Lasso),
+    mean(forecast_comparison_37$d_AR_PCA),
+    mean(forecast_comparison_37$d_Lasso_PCA),
+    mean(forecast_comparison_37$d_ARBIC_PCA)
+  )
+)
+
+print(loss_results_37)
+```
+
+This means that PCA reduces the average squared forecast loss by approx. 0.01257 wrt AR(1) over 112 evaluation months.
+
+
+Lets check what info we have stored
+```{r}
+
+# Section 11.1: Inspect stored Lasso results
+
+# Variables recorded for each rolling forecast
+names(lasso_37)
+names(lasso_57)
+
+# Distribution of the number of selected predictors
+summary(lasso_37$n_selected)
+summary(lasso_57$n_selected)
+
+# Compare selection counts over the two windows
+table(lasso_37$n_selected)
+table(lasso_57$n_selected)
+
+# Inspect the first few forecasts
+head(lasso_37)
+head(lasso_57)
+
+```
+Ok now lets try and understand why PCA is performing better than lasso and if we can gain an economic interpretation, we will do:
+
+Section 11.2 — Lasso variable selection: Identify which macroeconomic indicators Lasso selects most frequently across rolling windows.
+Section 11.3 — PCA factor interpretation: Examine which economic variables contribute most strongly to the principal components.
+Section 11.4 — Forecast performance over time: Investigate whether PCA's advantage is persistent or concentrated in particular economic periods.
+
+Lets recover the selected variables:
+```{r}
+
+# 11.2 Recover Lasso variable selection
+
+library(glmnet)
+
+recover_lasso_selection <- function(lasso_results, window_size) {
+
+  selected_variables <- vector(
+    "list",
+    nrow(lasso_results)
+  )
+
+  for (i in seq_len(nrow(lasso_results))) {
+
+    # Identify the forecast observation
+    forecast_row <- match(
+      lasso_results$date[i],
+      forecast_data$date
+    )
+
+    # Reconstruct the original rolling training window
+    train_rows <- seq.int(
+      forecast_row - window_size,
+      forecast_row - 1
+    )
+
+    # Re-estimate Lasso using the previously selected lambda
+    fit <- glmnet(
+      x = X_lasso[train_rows, , drop = FALSE],
+      y = y_lasso[train_rows],
+      alpha = 1,
+      lambda = lasso_results$lambda[i],
+      penalty.factor = penalty_lasso,
+      standardize = TRUE
+    )
+
+    # Extract estimated coefficients
+    coefficients <- as.matrix(coef(fit))
+
+    # Identify selected macroeconomic predictors
+    selected_variables[[i]] <- macro_names[
+      coefficients[macro_names, 1] != 0
+    ]
+  }
+
+  return(selected_variables)
+}
+
+# Recover selections for both rolling windows
+selected_37 <- recover_lasso_selection(lasso_37, 37)
+selected_57 <- recover_lasso_selection(lasso_57, 57)
+
+# Verify that selection counts match our original results
+stopifnot(
+  identical(
+    as.integer(lengths(selected_37)),
+    lasso_37$n_selected
+  ),
+  identical(
+    as.integer(lengths(selected_57)),
+    lasso_57$n_selected
+  )
+)
+
+cat("Selection recovery successful.\n")
+
+```
+
+Lets calculate selection frequencies:
+```{r}
+
+# 11.2.2 Selection frequencies
+
+selection_frequency <- function(selected_variables) {
+
+  counts <- table(
+    factor(
+      unlist(selected_variables),
+      levels = macro_names
+    )
+  )
+
+  results <- data.frame(
+    Variable = names(counts),
+    Times_Selected = as.integer(counts),
+    Selection_Rate = as.integer(counts) /
+      length(selected_variables)
+  )
+
+  results <- results[
+    order(-results$Times_Selected),
+  ]
+
+  rownames(results) <- NULL
+
+  return(results)
+}
+
+frequency_37 <- selection_frequency(selected_37)
+frequency_57 <- selection_frequency(selected_57)
+
+# Display the 15 most frequently selected predictors
+head(frequency_37, 15)
+head(frequency_57, 15)
+
+```
+An interesting observation is that labor-market indicators feature prominently, especially in the 57-month specification.
+
+This makes economic sense: payroll employment, sectoral employment and manufacturing overtime hours may contain information about changes in unemployment.
+
+We also observe financial indicators, such as interest-rate spreads and volatility, which could reflect broader economic conditions.
+
+But Lasso is selecting predictors based on predictive performance, not on their causal importance.
+
+Now we will examine the PCA factor loadings:
+```{r}
+
+# 11.3.1 Interpret PCA factor loadings
+
+# Extract PCA loadings from the first 37-month window
+loadings <- pca_test$rotation
+
+# Inspect the dimensions
+dim(loadings)
+
+# Variables contributing most strongly to PC1
+pc1_loadings <- data.frame(
+  Variable = rownames(loadings),
+  Loading = loadings[, 1]
+)
+
+pc1_loadings <- pc1_loadings[
+  order(-abs(pc1_loadings$Loading)),
+]
+
+head(pc1_loadings, 15)
+
+# Variables contributing most strongly to PC2
+pc2_loadings <- data.frame(
+  Variable = rownames(loadings),
+  Loading = loadings[, 2]
+)
+
+pc2_loadings <- pc2_loadings[
+  order(-abs(pc2_loadings$Loading)),
+]
+
+head(pc2_loadings, 15)
+
+```
+PERMIT	0.212	New private housing units authorized by building permits
+PERMITMW	0.211	Housing permits in the Midwest
+PERMITW	0.209	Housing permits in the West
+HOUSTMW	0.200	Housing starts in the Midwest
+TB6SMFFM	0.200	Six-month Treasury bill–federal funds rate spread
+HOUSTW	0.199	Housing starts in the West
+HOUST	0.199	Total housing starts
+T1YFFM	0.194	One-year Treasury yield–federal funds rate spread
+TB3SMFFM	0.188	Three-month Treasury bill–federal funds rate spread
+
+These results suggest that PC1 captures a combination of housing-market activity and short-term interest-rate conditions.
+
+The housing variables are closely related economically: housing starts and permits tend to reflect conditions in residential construction.
+
+The interest-rate spreads introduce a financial dimension, potentially reflecting monetary and financing conditions.
+
+Therefore, rather than labeling PC1 simply as a general economic activity factor, I would describe it more precisely as a housing and interest-rate factor, at least in this initial estimation window.
+
+Notice also that the largest loadings are positive. This means these variables contribute in the same direction to PC1, given the component's chosen orientation.
+
+However, this does not establish that higher PC1 values cause lower or higher unemployment.
+
+
+On the other hand lets look at PC2:
+
+PCEPI	0.245	Personal consumption expenditures price index
+CPIAUCSL	0.244	Consumer price index, all urban consumers
+CPIULFSL	0.244	CPI for all items less food
+CUSR0000SA0L5	0.243	CPI excluding food and energy
+CUSR0000SA0L2	0.239	CPI excluding energy
+CUSR0000SAS	0.234	CPI for services
+CPIENGSL	0.233	CPI for energy
+CPITRNSL	0.228	CPI for transportation
+
+Here, the interpretation is more straightforward.
+
+PC2 appears to capture common variation across inflation and consumer-price indicators.
+
+This is precisely the kind of dimensionality reduction PCA is designed to perform.
+
+Instead of including many correlated price indices individually, PCA constructs a component summarizing their shared variation.
+
+The fact that many price indices have similarly large loadings is consistent with the presence of a common price-related dimension in the FRED-MD dataset.
+
+Remember that our forecasting model is:
+\[
+UNRATE_t
+=
+\beta_0+
+\beta_1 UNRATE_{t-1}
++
+\sum_{j=1}^{r}\beta_{F,j}\widehat F_{t-1,j}
++
+\varepsilon_t.
+\]
+
+Our results suggest that the extracted factors can represent economically interpretable dimensions of the macroeconomic dataset.
+
+In the initial 37-month estimation window:
+- PC1 primarily reflects housing-market and interest-rate variation.
+- PC2 primarily reflects inflation and consumer-price variation.
+This is consistent with the motivation for factor models in Lecture 4: a large number of macroeconomic variables may contain common information that can be summarized using relatively few estimated factors.
+
+```{r}
+
+# 11.3.2 Explained variance of the first five components
+
+variance_explained <- pca_test$sdev^2 /
+  sum(pca_test$sdev^2)
+
+data.frame(
+  Component = paste0("PC", 1:5),
+  Variance_Explained = round(
+    variance_explained[1:5], 4
+  ),
+  Cumulative_Variance = round(
+    cumsum(variance_explained)[1:5], 4
+  )
+)
+
+```
+
+We can now establish three findings using the PCA methodology from Lecture 4:
+1. The macroeconomic dataset exhibits several interpretable dimensions of common variation.
+2. PCA reduces the dimensionality of the predictor matrix substantially, although the first five components do not explain all its variation.
+3. Selecting the number of factors through chronological validation generally favors parsimonious forecasting specifications.
+We must qualify the first two findings because the loadings and explained-variance results come from the initial 37-month window. They are not estimates averaged across all rolling windows.
+
+
+
+
+
+
 
